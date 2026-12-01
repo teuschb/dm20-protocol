@@ -382,6 +382,22 @@ class DnDStorage:
         """Public wrapper for _find_character — find by name, ID, or player name."""
         return self._find_character(name_or_id)
 
+    def refresh_from_disk(self) -> list[str]:
+        """Pick up campaign files changed by another process (split format only).
+
+        See SplitStorageBackend.refresh_changed_sections. Returns the names of
+        the reloaded sections.
+        """
+        if self._current_format != StorageFormat.SPLIT or not self._current_campaign:
+            return []
+        self._split_backend._current_campaign = self._current_campaign
+        reloaded = self._split_backend.refresh_changed_sections()
+        if reloaded:
+            if "characters" in reloaded:
+                self._rebuild_character_index()
+            self._campaign_hash = self._compute_campaign_hash()
+        return reloaded
+
     def _save_monolithic_campaign(self) -> None:
         """Save campaign as a single JSON file (legacy format)."""
         campaign_file = self._get_campaign_file()
@@ -1833,6 +1849,60 @@ class SplitStorageBackend:
 
         self._atomic_write(file_path, session_data)
         logger.debug(f"💾 Saved session {session.session_number} to {file_path}")
+
+    # Data files that hold campaign state, and how to rebuild each one.
+    _SECTION_MODELS = {
+        "characters": Character,
+        "npcs": NPC,
+        "locations": Location,
+        "quests": Quest,
+        "encounters": CombatEncounter,
+    }
+
+    def refresh_changed_sections(self) -> list[str]:
+        """Reload data files that changed on disk since this backend read or wrote them.
+
+        Another process (a second MCP server, a git checkout, a hand edit) can
+        replace a campaign file while this one holds the campaign in memory.
+        Saving from that stale copy would overwrite the newer file, so callers
+        refresh before acting on external input.
+
+        A file that is missing, mid-write or fails validation is left alone:
+        the in-memory copy is kept rather than replaced with an empty one.
+
+        Returns:
+            Names of the sections that were reloaded.
+        """
+        if not self._current_campaign:
+            return []
+
+        campaign_dir = self._get_campaign_dir()
+        reloaded: list[str] = []
+        for section in (*self._SECTION_MODELS, "game_state"):
+            file_path = campaign_dir / f"{section}.json"
+            try:
+                data = json.loads(file_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            current_hash = self._compute_section_hash(data)
+            if current_hash == self._section_hashes[section]:
+                continue
+            try:
+                if section == "game_state":
+                    value = GameState.model_validate(data)
+                else:
+                    model = self._SECTION_MODELS[section]
+                    value = {key: model.model_validate(item) for key, item in data.items()}
+            except Exception as e:
+                logger.warning(f"⚠️ {file_path.name} changed on disk but did not validate; keeping memory copy: {e}")
+                continue
+            setattr(self._current_campaign, section, value)
+            self._section_hashes[section] = current_hash
+            reloaded.append(section)
+
+        if reloaded:
+            logger.info(f"🔄 Reloaded from disk (changed externally): {', '.join(reloaded)}")
+        return reloaded
 
     def save_all(self, force: bool = False) -> None:
         """Save all campaign data to their respective files.
