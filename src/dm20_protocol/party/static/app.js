@@ -1112,8 +1112,7 @@
         abilityNames.forEach(function (ability) {
             var mod = getAbilityMod(data.abilities, ability);
             var isProficient = saveProfList.some(function (s) { return s.slice(0, 3) === ability.slice(0, 3); });  // 'STR' or 'strength'
-            var isExpert = isProficient && expert.indexOf(skillName.toLowerCase()) !== -1;
-            var bonus = mod + (isProficient ? profBonus * (isExpert ? 2 : 1) : 0) + (loreSkills.indexOf(skillName.toLowerCase()) !== -1 ? lore : 0);
+            var bonus = mod + (isProficient ? profBonus : 0);
 
             var el = document.createElement('div');
             el.className = 'save-item' + (isProficient ? ' save-item--proficient' : '');
@@ -1142,7 +1141,8 @@
             var ability = SKILL_ABILITY_MAP[skillName];
             var mod = getAbilityMod(data.abilities, ability);
             var isProficient = profList.indexOf(skillName.toLowerCase()) !== -1;
-            var bonus = mod + (isProficient ? profBonus : 0);
+            var isExpert = isProficient && expert.indexOf(skillName.toLowerCase()) !== -1;
+            var bonus = mod + (isProficient ? profBonus * (isExpert ? 2 : 1) : 0) + (loreSkills.indexOf(skillName.toLowerCase()) !== -1 ? lore : 0);
 
             var el = document.createElement('div');
             el.className = 'skill-item' + (isProficient ? ' skill-item--proficient' : '');
