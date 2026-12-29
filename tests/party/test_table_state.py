@@ -134,3 +134,18 @@ def test_fingerprint_moves_with_the_turn(table):
     started = table_state.fingerprint(table.storage, table.dir)
     m.next_turn.fn()
     assert len({before, started, table_state.fingerprint(table.storage, table.dir)}) == 3
+
+
+def test_a_foe_known_by_a_shorter_name_is_not_unseen(table):
+    (table.dir / "table_public.json").write_text(json.dumps({"who": [{"name": "Drowned Hand", "side": "foe"}]}))
+    fight(("The Drowned", 12, {}), ("Assassin", 10, {}))
+    assert [o["name"] for o in table.get(table.a)["combat"]["order"]] == ["The Drowned", table_state.UNSEEN]
+
+
+def test_someone_elsewhere_sees_their_own_place_and_not_the_map(table):
+    (table.dir / "table_public.json").write_text(json.dumps(
+        {"place": "Mill", "map": {"w": 5, "h": 5}, "who": [{"name": "Bo", "side": "pc"}],
+         "own": [{"name": "Ana O'Brien", "side": "pc", "place": "Vault"}]}))
+    mine, other = table.get(table.a)["table"], table.get(table.b)["table"]
+    assert (mine["place"], mine["map"]) == ("Vault", None)
+    assert other["place"] == "Mill" and "Vault" not in json.dumps(other)

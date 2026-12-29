@@ -128,3 +128,17 @@ def test_restore_uses_the_shared_cache(tmp_path, cache):
     campaign = tmp_path / "campaigns" / "C"
     campaign.mkdir(parents=True)
     assert RulebookManager(campaign)._restore_cache_dir() == cache
+
+
+def test_features_the_level_does_not_give_are_trimmed_and_speed_added():
+    from dm20_protocol.models import Feature
+    from dm20_protocol.starting_kit import class_speed, trim_features
+
+    names = ("Draconic Flight", "Twinned Spell", "Innate Sorcery")
+    char = Character(name="S", race=Race(name="Dragonborn"), character_class=CharacterClass(name="Sorcerer", level=1, hit_dice="1d6"),
+                     features=[Feature(name=n, source="x") for n in names], features_and_traits=list(names))
+    trim_features(char)
+    assert [f.name for f in char.features] == ["Innate Sorcery"] == char.features_and_traits
+    for cls, level, extra in (("Monk", 2, 10), ("Barbarian", 10, 10), ("Fighter", 5, 0)):
+        char.classes = [CharacterClass(name=cls, level=level, hit_dice="1d8")]
+        assert class_speed(char) == extra

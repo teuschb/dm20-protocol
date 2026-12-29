@@ -110,13 +110,20 @@ def apply_skills(char: Character, rm: RulebookManager, wanted: list[str] | None)
                 raise KitError(f"'{w}' isn't a skill")
             if skill not in fixed and skill not in picks:
                 picks.append(skill)
-        # a species or feat may add skills beyond the class list, so only a shortfall is filled in
+        traits = {t.split(" (")[0].lower() for t in char.race.traits}
+        spare = 1 if traits & {"skillful", "keen senses"} else 0  # a species may add one from outside the class list
+        off_list = [s for s in picks if s not in pool]
+        if len(picks) > count + spare:
+            raise KitError(f"a {char.classes[0].name} picks {count} skills" + (f", plus {spare} from being {char.race.name}" if spare else "")
+                           + f"; {len(picks)} were given besides the background's {', '.join(fixed) or 'none'}")
+        if len(off_list) > spare:
+            raise KitError(f"{', '.join(off_list)}: not on the {char.classes[0].name} list ({', '.join(pool)})")
         auto = [s for s in pool if s not in fixed + picks][:max(0, count - len(picks))]
     else:
         picks, auto = [], sorted((s for s in pool if s not in fixed),
                                  key=lambda s: -char.abilities[SKILL_ABILITY[s]].score)[:count]
     char.skill_proficiencies = list(dict.fromkeys(fixed + picks + auto))
-    note = f"Class skills ({count}): {', '.join(picks + auto)}"
+    note = f"Skills chosen: {', '.join(picks + auto)}"
     return [note + (f" ({', '.join(auto)} picked for you; skills to choose)" if auto else "")]
 
 
@@ -292,12 +299,19 @@ def apply_spells(char: Character, rm: RulebookManager, wanted: list[str] | None)
     if not wanted and not levels:
         return []
     notes, class_index = [], _index(cls.name)
+    top = max((n for n in range(1, 10) if levels.get(f"spell_slots_level_{n}")), default=0)
+    initiate = any("magic initiate" in f.name.lower() for f in char.features) or "versatile" in " ".join(char.race.traits).lower()
     for name in wanted or []:
         definition = rm.get_spell(_index(str(name)))
         if not definition:
             raise KitError(f"no spell '{name}' in the loaded rules")
         if definition.classes and class_index not in definition.classes:
-            notes.append(f"CHECK: {definition.name} isn't on the {cls.name} list")
+            lineage = definition.level == 0 and any("lineage" in t.lower() or "legacy" in t.lower() for t in char.race.traits)
+            if not lineage and not (initiate and definition.level <= 1):
+                raise KitError(f"{definition.name} isn't on the {cls.name} list")
+            notes.append(f"CHECK: {definition.name} isn't on the {cls.name} list; fine if it comes from Magic Initiate or the species")
+        if top and definition.level > top:
+            raise KitError(f"{definition.name} is a level {definition.level} spell; a level {cls.level} {cls.name} can cast up to level {top}")
         if not any(s.name == definition.name for s in char.spells_known):
             char.spells_known.append(_to_spell(definition))
     have_c = sum(1 for s in char.spells_known if s.level == 0)
@@ -315,6 +329,48 @@ def apply_spells(char: Character, rm: RulebookManager, wanted: list[str] | None)
 
 def _tier(level: int, *steps: tuple[int, int]) -> int:
     return [n for at, n in steps if level >= at][-1]
+
+
+METAMAGIC = {"Careful Spell", "Distant Spell", "Empowered Spell", "Extended Spell", "Heightened Spell", "Quickened Spell", "Seeking Spell",
+             "Subtle Spell", "Transmuted Spell", "Twinned Spell"}
+LEVEL_FIVE_TRAITS = {"Draconic Flight", "Large Form"}
+
+
+def trim_features(char: Character) -> None:
+    """Drop what the source data lists but the character doesn't have: unchosen Metamagic, level 5 traits."""
+    gone = set(METAMAGIC) | (LEVEL_FIVE_TRAITS if char.total_level < 5 else set())
+    char.features = [f for f in char.features if f.name not in gone]
+    char.features_and_traits = [n for n in char.features_and_traits if n not in gone]
+
+
+def class_speed(char: Character) -> int:
+    """Feet of extra Speed from Unarmored Movement and Fast Movement, in the armor worn now."""
+    armor, extra = char.equipment.get("armor"), 0
+    for cls in char.classes:
+        if cls.name == "Monk" and not armor and not char.equipment.get("shield"):
+            extra += _tier(cls.level, (1, 0), (2, 10), (6, 15), (10, 20), (14, 25), (18, 30))
+        if cls.name == "Barbarian" and cls.level >= 5 and (armor is None or armor.properties.get("armor_category") != "Heavy"):
+            extra += 10
+    return extra
+
+
+def open_choices(char: Character) -> list[str]:
+    """Class choices the source data only names."""
+    out = []
+    names = [f.name for f in char.features]
+    for cls in char.classes:
+        if cls.level >= 3 and not cls.subclass:
+            out.append(f"STILL OPEN: {cls.name} subclass")
+        if cls.name == "Sorcerer" and cls.level >= 2:
+            out.append(f"STILL OPEN: {_tier(cls.level, (2, 2), (10, 4), (17, 6))} Metamagic options")
+        if cls.name == "Warlock":
+            out.append(f"STILL OPEN: {_tier(cls.level, (1, 1), (2, 3), (5, 5), (7, 6), (9, 7), (12, 8), (15, 9), (18, 10))} Eldritch Invocation(s)")
+    improvements = names.count("Ability Score Improvement")
+    if improvements:
+        out.append(f"STILL OPEN: {improvements} Ability Score Improvement(s) or feat(s)")
+    if any(n == "Origin Feat: Magic Initiate" for n in names):
+        out.append("STILL OPEN: Magic Initiate, two cantrips and a level 1 spell from the background's list (add_spell)")
+    return out
 
 
 def set_uses(char: Character) -> None:
@@ -352,6 +408,7 @@ def finish_character(
     spells: list[str] | None = None,
 ) -> list[str]:
     """Apply every 2024 starting choice. Returns lines saying what was chosen and what is open."""
+    trim_features(char)
     notes = apply_background(char, rm, background_bonuses)
     extra = LevelUpEngine._flat_hp_per_level(char) * char.total_level  # Dwarven Toughness, Tough
     char.hit_points_max += extra
@@ -362,6 +419,7 @@ def finish_character(
     notes += apply_equipment(char, rm, kit)
     equip_best(char, rm)
     char.armor_class = armor_class(char)
+    char.speed += class_speed(char)
     notes += apply_spells(char, rm, spells)
     set_uses(char)
     worn = ", ".join(f"{slot.replace('weapon_', '')}: {i.name}" for slot, i in char.equipment.items() if i)
@@ -382,7 +440,9 @@ def finish_character(
     if any(f.name == "Fighting Style" for f in char.features):
         notes.append("STILL OPEN: Fighting Style feat (Defense adds +1 AC in armor)")
     if any(f.name == "Expertise" for f in char.features):
-        notes.append("STILL OPEN: Expertise, two of the skills above")
+        notes.append("STILL OPEN: Expertise, two of the skills above (add_features, named like 'Expertise: Stealth and Perception', so the "
+                     "sheet doubles them)")
     if any(f.name == "Weapon Mastery" for f in char.features):
         notes.append("STILL OPEN: which weapons Weapon Mastery covers")
+    notes += open_choices(char)
     return notes

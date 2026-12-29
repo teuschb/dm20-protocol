@@ -59,6 +59,7 @@ if TYPE_CHECKING:
     from dm20_protocol.voice.streaming import AudioStreamManager
 
 logger = logging.getLogger("dm20-protocol.party")
+MAX_POST_BYTES = 64 * 1024  # a player's post; about ten thousand words
 
 
 # Global server state
@@ -619,7 +620,6 @@ h1{{color:#e94560;font-size:2em}}p{{color:#a0a0b0;line-height:1.6}}.status{{back
 <body><h1>DM20 Party Mode</h1>
 <div class="status"><p>Server is running</p>
 <p><strong>{len(connected)}</strong> player(s) connected</p>
-{"".join(f'<span class="badge">{p}</span>' for p in connected) if connected else '<p style="color:#666">No players connected yet</p>'}
 </div>
 <p>Players should use their personal QR code or URL to connect.<br>
 This page is for the DM to verify the server is running.</p></body></html>"""
@@ -757,12 +757,19 @@ This page is for the DM to verify the server is running.</p></body></html>"""
         if gate_error:
             return JSONResponse({"error": gate_error}, status_code=403)
 
+        raw = b""
+        async for chunk in request.stream():
+            raw += chunk
+            if len(raw) > MAX_POST_BYTES:
+                return JSONResponse({"error": "That post is too long"}, status_code=413)
         try:
-            body = await request.json()
+            body = json.loads(raw)
             action_text = body.get("action", "")
-            is_private = bool(body.get("private", False))
+            is_private = body.get("private", False) is True
         except Exception as e:
             return JSONResponse({"error": f"Invalid request: {e}"}, status_code=400)
+        if not isinstance(action_text, str):
+            return JSONResponse({"error": "Invalid request: action must be text"}, status_code=400)
 
         if not action_text.strip():
             return JSONResponse({"error": "Empty action"}, status_code=400)
@@ -788,6 +795,9 @@ This page is for the DM to verify the server is running.</p></body></html>"""
         Returns:
             JSON response with action status
         """
+        token = request.headers.get("Authorization", "").replace("Bearer ", "") or request.query_params.get("token", "")
+        if not self.token_manager.validate_token(token):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
         action_id = request.path_params.get("action_id")
         if not action_id:
             return JSONResponse({"error": "Missing action_id"}, status_code=400)
@@ -900,13 +910,9 @@ This page is for the DM to verify the server is running.</p></body></html>"""
         if not requesting_player:
             return JSONResponse({"error": "Unauthorized"}, status_code=401)
 
-        # Check permission
-        allowed = self.permission_resolver.check_permission(
-            requesting_player,
-            "get_character",
-            player_id
-        )
-        if not allowed:
+        # A sheet can hold private notes, so each player reads their own; /table has everyone's
+        # name, hit points and conditions.
+        if requesting_player != player_id:
             return JSONResponse(
                 {"error": "Permission denied"},
                 status_code=403
@@ -955,7 +961,8 @@ This page is for the DM to verify the server is running.</p></body></html>"""
             JSON response with server status
         """
         uptime_seconds = (datetime.now() - self.start_time).total_seconds()
-        connected_players = self.connection_manager.get_connected_players()
+        known = self.token_manager.validate_token(request.query_params.get("token", ""))
+        connected_players = self.connection_manager.get_connected_players() if known else []  # who is playing is theirs to know
 
         return JSONResponse({
             "status": "running",

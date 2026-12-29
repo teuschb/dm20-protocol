@@ -1112,7 +1112,8 @@
         abilityNames.forEach(function (ability) {
             var mod = getAbilityMod(data.abilities, ability);
             var isProficient = saveProfList.some(function (s) { return s.slice(0, 3) === ability.slice(0, 3); });  // 'STR' or 'strength'
-            var bonus = mod + (isProficient ? profBonus : 0);
+            var isExpert = isProficient && expert.indexOf(skillName.toLowerCase()) !== -1;
+            var bonus = mod + (isProficient ? profBonus * (isExpert ? 2 : 1) : 0) + (loreSkills.indexOf(skillName.toLowerCase()) !== -1 ? lore : 0);
 
             var el = document.createElement('div');
             el.className = 'save-item' + (isProficient ? ' save-item--proficient' : '');
@@ -1130,6 +1131,12 @@
 
         var profBonus = data.proficiency_bonus || 2;
         var profList = (data.skill_proficiencies || []).map(function (s) { return s.toLowerCase(); });
+
+        var expert = (data.features || []).map(function (f) { return String(f.name || '').toLowerCase(); })
+            .filter(function (n) { return n.indexOf('expertise:') === 0; }).join(' ');
+        var orders = (data.features || []).map(function (f) { return String(f.name || '').toLowerCase(); }).join('|');
+        var lore = Math.max(1, getAbilityMod(data.abilities, 'wisdom'));  // Thaumaturge, Magician
+        var loreSkills = orders.indexOf('thaumaturge') !== -1 ? ['arcana', 'religion'] : orders.indexOf('magician') !== -1 ? ['arcana', 'nature'] : [];
 
         Object.keys(SKILL_ABILITY_MAP).forEach(function (skillName) {
             var ability = SKILL_ABILITY_MAP[skillName];

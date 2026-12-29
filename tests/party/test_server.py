@@ -369,9 +369,8 @@ class TestPartyServerRoutes:
         # Legolas trying to access Aragorn's character
         response = client.get(f"/character/aragorn?token={legolas_token}")
 
-        # get_character is ALLOWED for all roles, so this should succeed
-        # (The permission check is for modifying, not reading)
-        assert response.status_code == 200
+        # sheets can hold private notes, so each player reads only their own
+        assert response.status_code == 403
 
     def test_get_character_missing_token(self, party_server: PartyServer) -> None:
         """Test GET /character/{player_id} without token."""
@@ -380,6 +379,15 @@ class TestPartyServerRoutes:
         response = client.get("/character/aragorn")
 
         assert response.status_code == 401
+
+    def test_malformed_and_huge_posts_are_refused(self, party_server: PartyServer) -> None:
+        client = TestClient(party_server.app)
+        token = party_server.token_manager.get_all_tokens()["aragorn"]
+        head = {"Authorization": f"Bearer {token}"}
+        for body in ({"action": 5}, ["x"], {"action": None}):
+            assert client.post("/action", json=body, headers=head).status_code == 400
+        assert client.post("/action", json={"action": "x" * 200_000}, headers=head).status_code == 413
+        assert client.get("/action/act_0001/status").status_code == 401
 
     def test_get_status(self, party_server: PartyServer) -> None:
         """Test GET /status."""
@@ -640,6 +648,6 @@ class TestServerEdgeCases:
         response = client.get(f"/play?token={token}")
         assert response.status_code == 200
 
-        # OBSERVER SHOULD be able to read character data (get_character is ALLOWED for all)
+        # but not the players' sheets
         response = client.get(f"/character/aragorn?token={token}")
-        assert response.status_code == 200
+        assert response.status_code == 403

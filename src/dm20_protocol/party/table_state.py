@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 from pathlib import Path
 from typing import Any
@@ -45,12 +46,13 @@ def combat_view(storage: Any, table: dict[str, Any] | None, player_id: str) -> d
         return {"active": False}
 
     pcs = _characters(storage)
-    seen = {str(w.get("name", "")).lower() for w in (table or {}).get("who", []) if w.get("side") != "pc"}
+    seen = [_words(w.get("name", "")) for w in (table or {}).get("who") or []
+            if isinstance(w, dict) and w.get("side") != "pc"]
     order = []
     for entry in state.initiative_order:
         name = str(entry.get("name", ""))
         pc = pcs.get(name.lower())
-        hidden = bool(entry.get("hidden")) or (pc is None and bool(seen) and name.lower() not in seen)
+        hidden = bool(entry.get("hidden")) or (pc is None and bool(seen) and not _listed(name, seen))
         item: dict[str, Any] = {
             "name": UNSEEN if hidden and pc is None else name,
             "pc": pc is not None,
@@ -68,6 +70,17 @@ def combat_view(storage: Any, table: dict[str, Any] | None, player_id: str) -> d
         "your_turn": bool(current and current["you"]),
         "order": order,
     }
+
+
+def _words(name: Any) -> frozenset[str]:
+    """'The Drowned Hand 2' -> {drowned, hand}: how two records of one creature are matched."""
+    return frozenset(w for w in re.findall(r"\w+", str(name).lower()) if w not in ("the", "a", "an") and not w.isdigit())
+
+
+def _listed(name: str, seen: list[frozenset[str]]) -> bool:
+    """True if a visible creature goes by this name, allowing 'Drowned' for 'Drowned Hand'."""
+    ws = _words(name)
+    return bool(ws) and any(w and (ws <= w or w <= ws) for w in seen)
 
 
 def party_view(storage: Any, player_id: str) -> list[dict[str, Any]]:
@@ -106,8 +119,11 @@ def snapshot(storage: Any, campaign_dir: Path, player_id: str, actions: list[dic
     table = read_table(campaign_dir)
     names = {c.id: c.name for c in _characters(storage).values()}
     if table is not None:  # a character the others can't see: only their own player gets the spot
-        own = [w for w in table.pop("own", []) if isinstance(w, dict) and w.get("name") == names.get(player_id)]
-        table["who"] = own + list(table.get("who", []))
+        own = [w for w in table.pop("own", None) or [] if isinstance(w, dict) and w.get("name") == names.get(player_id)]
+        table["who"] = own + [w for w in table.get("who") or [] if isinstance(w, dict)]
+        me = next((w for w in table["who"] if w.get("name") == names.get(player_id)), None)
+        if me and me.get("place"):  # off on their own: their page shows where they are, not the others' map
+            table["place"], table["map"] = me["place"], None
     waiting = [names.get(a["player_id"], "Someone") for a in actions
                if a.get("status") in ("pending", "processing") and a["player_id"] != player_id
                and not a.get("private")]  # a whisper stays between that player and the DM

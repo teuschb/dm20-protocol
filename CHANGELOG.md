@@ -28,7 +28,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **One-call characters**: `create_character` takes `background_bonuses`, `skills`, `kit` and `spells`, applies the class and background equipment, picks the armor and weapons in hand, sets Armor Class, and lists what is still open
 - **`DM20_GLOBAL_RULEBOOK`** (`5etools` default, `srd-2024`, `none`), **`DM20_DEFAULT_OVERLAYS`** and **`DM20_STORAGE_CONFIG`** environment variables: start with the open SRD, load overlays for every campaign, and follow a project's storage folder without a reconnect
 
+- **Characters built to the letter**: `create_character` refuses too many or off-list class skills and spells above the caster's level or off their list, leaves out Metamagic nobody chose and level 5 species traits, adds Monk and Barbarian Speed, counts saving throws however they are written, applies Dwarven Toughness and Tough from level 1, and names every choice still open (subclass, Ability Score Improvements, invocations, Magic Initiate...)
+- **Characters apart from the party**: someone sneaking off or somewhere else shows only to their own player, with their own place
+
+### Changed
+- **Sheets are private**: `/character/{id}` answers only that character's player (it can hold secrets); everyone still sees names, hit points and conditions through `/table`
+- `/action/{id}/status` needs a token, `/status` and `/` no longer list who is connected to strangers, and posts are checked for type and size
+
 ### Fixed
+- **The skills list ignored Expertise** (and Thaumaturge or Magician)
+- **A visible foe shown as "Someone unseen"** when its name in the initiative order was a shorter form of its name on the map
+- **Reloading the SRD could outrank corrections**: base rulebooks now always load under the custom ones
 - **Turn display never appeared**: the page only listened to a TurnManager nothing sets; it now follows `start_combat`, `next_turn` and `end_combat`
 - **Dying characters lost their turn**: `next_turn` skipped anyone at 0 HP, so Death Saving Throws were easy to miss. Only the dead and the stable are passed over now, and the round is counted
 - **Live updates depended on luck**: `uvicorn` and `websockets` are now declared dependencies; a locked install had no WebSocket support
