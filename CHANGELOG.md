@@ -21,7 +21,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Player page redesign**: the story reads as prose, with private notes in place and a "New since you were here" line; a status strip shows whose turn it is (or whose message the DM is answering); a Map tab draws the scene from the campaign's `table_public.json` with distances; a Journal tab lists goals, leads, promises, people and the recap; one Sheet tab. Multi-line composer with a draft that survives a reload, the player's own posts replayed after a reload, light and dark, no external fonts
+- **`GET /table`**: a per-player snapshot behind that page (see `party/table_state.py`), pushed to open pages within a second of a change. Monsters' numbers are never sent, and combatants the party can't see show as "Someone unseen" (`hidden: true` in `start_combat`)
+- **"DM is listening"**: shown while whatever watches the queue keeps touching `party/dm_watching`
+- **One-call characters**: `create_character` takes `background_bonuses`, `skills`, `kit` and `spells`, applies the class and background equipment, picks the armor and weapons in hand, sets Armor Class, and lists what is still open
+- **`DM20_GLOBAL_RULEBOOK`** (`5etools` default, `srd-2024`, `none`), **`DM20_DEFAULT_OVERLAYS`** and **`DM20_STORAGE_CONFIG`** environment variables: start with the open SRD, load overlays for every campaign, and follow a project's storage folder without a reconnect
+
 ### Fixed
+- **Turn display never appeared**: the page only listened to a TurnManager nothing sets; it now follows `start_combat`, `next_turn` and `end_combat`
+- **Dying characters lost their turn**: `next_turn` skipped anyone at 0 HP, so Death Saving Throws were easy to miss. Only the dead and the stable are passed over now, and the round is counted
+- **Live updates depended on luck**: `uvicorn` and `websockets` are now declared dependencies; a locked install had no WebSocket support
+- **Access log on stdout**: the web server's request log (with player tokens) was written to the MCP channel
+- **Names with an apostrophe** broke the player page's script
+- **Offline rulebook restore**: a campaign's rulebooks load from the shared cache instead of being downloaded again
 - **Party Mode fixes** — `party_resolve_action` now rejects malformed or non-object `private_messages` instead of silently dropping the whisper (shared `_parse_private_messages` with `party_push`); `update_character` validates `add_features[].level_gained` before applying anything; `/push/subscribe` accepts only `https://` endpoints on known Web Push hosts (SSRF); the service worker reopens `/play` with the player's token when a notification is tapped with no tab open; the VAPID `sub` claim is configurable via `DM20_VAPID_SUBJECT` and no longer `mailto:dm@localhost`
 - **Inconsistent MCP tool parameter names** — `apply_effect` and `remove_effect` used `character_name` while all other character tools used `character_name_or_id`, causing AI callers to mix up parameter names. Renamed to `character_name_or_id` for consistency
 - **`add_item_to_character` item_type too restrictive** — `item_type` was a `Literal["weapon", "armor", "consumable", "misc"]` but the `Item` model accepts any string. Changed to `str` so AI callers can use values like `"treasure"`, `"tool"`, `"quest"`, etc.

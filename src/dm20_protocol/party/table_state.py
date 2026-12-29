@@ -1,0 +1,128 @@
+"""What a player's page shows besides the story: where everyone is, whose turn it is, the journal.
+
+Two sources, both read-only here:
+
+* the campaign's ``table_public.json``, written by whatever tracks the table (the dnd-dm plugin's
+  ledger). It holds only what players may see. Missing file: no map, no journal.
+* dm20's own game state for combat (``start_combat`` / ``next_turn`` / ``end_combat``).
+
+Combat is shown defensively: numbers belonging to anyone but a player character never leave the
+server, and a combatant the table file doesn't list as visible is shown as unseen.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import time
+from pathlib import Path
+from typing import Any
+
+logger = logging.getLogger("dm20-protocol.party.table")
+
+PUBLIC_FILE = "table_public.json"
+WATCHING_FILE = "dm_watching"
+WATCHING_FOR = 45  # seconds
+UNSEEN = "Someone unseen"
+
+
+def read_table(campaign_dir: Path) -> dict[str, Any] | None:
+    """The player-safe table file, or None if there is none (or it is being replaced)."""
+    try:
+        data = json.loads((campaign_dir / PUBLIC_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def combat_view(storage: Any, table: dict[str, Any] | None, player_id: str) -> dict[str, Any]:
+    """Initiative order as this player may see it."""
+    try:
+        state = storage.get_game_state()
+    except Exception:
+        state = None
+    if state is None or not getattr(state, "in_combat", False) or not getattr(state, "initiative_order", None):
+        return {"active": False}
+
+    pcs = _characters(storage)
+    seen = {str(w.get("name", "")).lower() for w in (table or {}).get("who", []) if w.get("side") != "pc"}
+    order = []
+    for entry in state.initiative_order:
+        name = str(entry.get("name", ""))
+        pc = pcs.get(name.lower())
+        hidden = bool(entry.get("hidden")) or (pc is None and bool(seen) and name.lower() not in seen)
+        item: dict[str, Any] = {
+            "name": UNSEEN if hidden and pc is None else name,
+            "pc": pc is not None,
+            "current": name == state.current_turn,
+            "you": pc is not None and pc.id == player_id,
+        }
+        if pc is not None:
+            item["down"] = pc.hit_points_current <= 0
+        order.append(item)
+    current = next((o for o in order if o["current"]), None)
+    return {
+        "active": True,
+        "round": max(1, int(getattr(state, "combat_round", 0) or 0)),
+        "current": current["name"] if current else None,
+        "your_turn": bool(current and current["you"]),
+        "order": order,
+    }
+
+
+def party_view(storage: Any, player_id: str) -> list[dict[str, Any]]:
+    """The party at a glance: enough to know who needs help, not their sheets."""
+    out = []
+    for pc in _characters(storage).values():
+        out.append({
+            "id": pc.id, "name": pc.name, "you": pc.id == player_id,
+            "hp": pc.hit_points_current, "max": pc.hit_points_max, "conditions": [str(c) for c in pc.conditions],
+        })
+    return out
+
+
+def dm_watching(campaign_dir: Path) -> bool:
+    """True while something in the DM's session is waiting for posts.
+
+    Whatever watches the queue touches ``party/dm_watching`` every few seconds; a stale file
+    means the session ended or the laptop slept, however recently the DM last spoke.
+    """
+    try:
+        return time.time() - (campaign_dir / "party" / WATCHING_FILE).stat().st_mtime < WATCHING_FOR
+    except OSError:
+        return False
+
+
+def _characters(storage: Any) -> dict[str, Any]:
+    try:
+        return {c.name.lower(): c for c in storage.list_characters_detailed()}
+    except Exception as exc:
+        logger.debug("character list unavailable: %s", exc)
+        return {}
+
+
+def snapshot(storage: Any, campaign_dir: Path, player_id: str, actions: list[dict[str, Any]]) -> dict[str, Any]:
+    """Everything the page's status strip, map and journal need, for one player."""
+    table = read_table(campaign_dir)
+    names = {c.id: c.name for c in _characters(storage).values()}
+    waiting = [names.get(a["player_id"], "Someone") for a in actions
+               if a.get("status") in ("pending", "processing") and a["player_id"] != player_id
+               and not a.get("private")]  # a whisper stays between that player and the DM
+    mine = [{"id": a["id"], "text": a["text"], "timestamp": a["timestamp"], "private": bool(a.get("private")),
+             "status": a.get("status")} for a in actions if a["player_id"] == player_id]
+    return {
+        "table": table,
+        "combat": combat_view(storage, table, player_id),
+        "party": party_view(storage, player_id),
+        "queue": list(dict.fromkeys(waiting)),
+        "mine": mine[-40:],
+    }
+
+
+def fingerprint(storage: Any, campaign_dir: Path) -> str:
+    """Changes whenever the snapshot could have changed for anyone."""
+    try:
+        stamp = str((campaign_dir / PUBLIC_FILE).stat().st_mtime_ns)
+    except OSError:
+        stamp = "-"
+    return stamp + str(dm_watching(campaign_dir)) + json.dumps(combat_view(storage, read_table(campaign_dir), ""), sort_keys=True)

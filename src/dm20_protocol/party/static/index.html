@@ -2,226 +2,180 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-    <meta name="theme-color" content="#12151e">
-    <title>Party Mode - {player_name}</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700&family=Roboto+Mono:wght@400;700&display=swap" rel="stylesheet">
+    <meta name="theme-color" content="#f4efe3" media="(prefers-color-scheme: light)">
+    <meta name="theme-color" content="#171c1b" media="(prefers-color-scheme: dark)">
+    <title>{player_name} at the table</title>
     <link rel="stylesheet" href="/static/style.css?v={asset_version}">
 </head>
 <body>
     <div id="app">
 
-        <!-- Header (Sticky) -->
         <header class="header">
             <div class="header__top">
-                <div class="header__identity">
-                    <span class="header__name">{player_name}</span>
-                    <div class="connection-dot" title="Connection status"></div>
+                <span class="header__name">{player_name}</span>
+                <span class="connection-dot" role="status" title="Connection"></span>
+                <div class="hp-bar" title="Hit points">
+                    <div class="hp-bar__fill" style="width: 100%"></div>
+                    <span class="hp-bar__text">&ndash;</span>
                 </div>
-                <div class="header__hp-row">
-                    <div class="hp-bar">
-                        <div class="hp-bar__fill" style="width: 100%"></div>
-                        <span class="hp-bar__text">--/--</span>
-                    </div>
-                </div>
-                <button class="mute-btn" id="mute-btn" title="Toggle audio">🔊</button>
-                <button class="mute-btn" id="notify-btn" title="Notify me when the DM replies">🔕</button>
-                {map_link}
+                <span class="stat-badge" title="Armor Class">AC <b id="stat-ac">&ndash;</b></span>
             </div>
-            <div class="header__subtitle"></div>
-            <div class="dm-presence" id="dm-presence" hidden></div>
-            <div class="header__stats">
-                <div class="stat-badge">
-                    <span class="stat-badge__label">AC</span>
-                    <span class="stat-badge__value" id="stat-ac">--</span>
-                </div>
-                <div class="stat-badge">
-                    <span class="stat-badge__label">Lv</span>
-                    <span class="stat-badge__value" id="stat-level">--</span>
-                </div>
-                <div class="stat-badge">
-                    <span class="stat-badge__label">Spd</span>
-                    <span class="stat-badge__value" id="stat-speed">--</span>
-                </div>
-                <div class="stat-badge" id="stat-init-badge" style="display:none">
-                    <span class="stat-badge__label">Init</span>
-                    <span class="stat-badge__value" id="stat-init">--</span>
-                </div>
+            <div class="header__where">
+                <span id="scene-line"></span>
+                <span class="dm-presence" id="dm-presence" hidden></span>
             </div>
             <div class="header__conditions"></div>
         </header>
 
-        <!-- Combat Banner -->
+        <!-- Whose turn it is. Filled by table.js; hidden when there is nothing to say. -->
+        <section class="turn" id="turn" aria-live="polite" hidden>
+            <div class="turn__now" id="turn-now"></div>
+            <ol class="turn__order" id="turn-order"></ol>
+        </section>
+
+        <!-- Used only when a TurnManager drives combat (older setups). -->
         <div class="combat-banner">
-            <div class="combat-banner__title">Combat</div>
             <div class="combat-banner__info"></div>
             <div class="countdown-timer" style="display:none"></div>
             <div class="initiative-list"></div>
         </div>
 
-        <!-- Turn gate overlay (shown when not your turn) -->
-        <div class="turn-gate-overlay"></div>
-
-        <!-- Tab Content Area -->
         <div class="tab-content-area">
 
-            <!-- Game Tab (default) -->
             <div class="tab-content tab-content--active" data-tab="game">
                 <main class="narrative-feed">
-                    <!-- Private Messages Section -->
-                    <div class="private-section">
-                        <button class="private-section__toggle">
-                            <span class="private-section__toggle-arrow">&#9654;</span>
-                            Private Messages
-                            <span class="private-section__count">0</span>
-                        </button>
-                        <div class="private-section__messages"></div>
-                    </div>
-
-                    <!-- fix 12: Session log (system messages) -->
-                    <div class="system-section">
-                        <button class="system-section__toggle">
-                            <span class="system-section__toggle-arrow">&#9654;</span>
-                            Session log
-                            <span class="system-section__count">0</span>
-                        </button>
-                        <div class="system-section__messages"></div>
-                    </div>
-
-                    <!-- Messages appear here -->
                     <div class="empty-state" id="empty-state">
-                        <div class="empty-state__icon">&#9876;</div>
-                        <div class="empty-state__title">Awaiting the adventure...</div>
-                        <div class="empty-state__subtitle">Messages will appear here once the session begins.</div>
+                        <div class="empty-state__title">The story starts here</div>
+                        <div class="empty-state__subtitle">When the DM sets the scene, you&rsquo;ll read it on this page. Say what your character does in the box below.</div>
                     </div>
                 </main>
+                <button type="button" class="jump" id="jump" hidden></button>
 
-                <!-- Action Bar (inside Game tab, above tab nav) -->
                 <footer class="action-bar">
-                    <div class="action-bar__status"></div>
+                    <div class="action-bar__status" role="status"></div>
                     <div class="voice-transcript-preview" hidden></div>
                     <form class="action-bar__form">
-                        <button type="button" class="action-bar__private-toggle" title="Send a private message to the DM">&#129323;</button>
-                        <input
-                            type="text"
+                        <button type="button" class="action-bar__private-toggle" aria-pressed="false" title="Only the DM sees it">Whisper</button>
+                        <textarea
                             class="action-bar__input"
+                            rows="1"
                             placeholder="What do you do?"
+                            aria-label="What do you do?"
                             autocomplete="off"
-                            autocorrect="off"
                             autocapitalize="sentences"
-                        >
-                        <button type="button" class="action-bar__mic" title="Speak your action" hidden>
-                            <span class="mic-icon">&#127908;</span>
+                            maxlength="4000"
+                        ></textarea>
+                        <button type="button" class="action-bar__mic" title="Hold to speak" aria-label="Hold to speak" hidden>
+                            <span class="mic-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/></svg></span>
                             <span class="mic-listening-dot" hidden></span>
                         </button>
-                        <button type="submit" class="action-bar__send" title="Send action">&#9654;</button>
+                        <button type="submit" class="action-bar__send" aria-label="Send"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M5.5 11.5 12 5l6.5 6.5"/></svg></button>
                     </form>
                 </footer>
             </div>
 
-            <!-- Character Tab -->
+            <div class="tab-content" data-tab="map">
+                <div class="tab-scroll">
+                    <div id="map-box"></div>
+                    <div id="map-note" class="map-note"></div>
+                    <ul id="map-who" class="map-who"></ul>
+                    {map_link}
+                </div>
+            </div>
+
             <div class="tab-content" data-tab="character">
                 <div class="tab-scroll">
-                    <section class="sheet-section">
-                        <h3 class="sheet-section__title">Ability Scores</h3>
+                    <div class="sheet-head">
+                        <div class="header__subtitle"></div>
+                        <div class="sheet-head__stats">
+                            <span>Level <b id="stat-level">&ndash;</b></span>
+                            <span>Speed <b id="stat-speed">&ndash;</b> ft</span>
+                            <span>Proficiency <b id="stat-prof">&ndash;</b></span>
+                        </div>
+                    </div>
+                    <nav class="sheet-nav" aria-label="Sheet sections">
+                        <a href="#sheet-abilities">Abilities</a>
+                        <a href="#sheet-features">Features</a>
+                        <a href="#sheet-spells" id="sheet-spells-link">Spells</a>
+                        <a href="#sheet-gear">Gear</a>
+                    </nav>
+
+                    <section class="sheet-section" id="sheet-abilities">
                         <div class="ability-grid"></div>
                     </section>
-
                     <section class="sheet-section">
-                        <h3 class="sheet-section__title">Saving Throws</h3>
+                        <h3 class="sheet-section__title">Saving throws</h3>
                         <div class="saving-throws-list"></div>
                     </section>
-
                     <section class="sheet-section">
                         <h3 class="sheet-section__title">Skills</h3>
                         <div class="skills-list"></div>
                     </section>
-
-                    <section class="sheet-section">
-                        <h3 class="sheet-section__title">Features & Traits</h3>
+                    <section class="sheet-section" id="sheet-features">
+                        <h3 class="sheet-section__title">Features</h3>
                         <ul class="features-list"></ul>
                     </section>
-
+                    <div id="sheet-spells">
+                        <section class="sheet-section">
+                            <h3 class="sheet-section__title">Spells</h3>
+                            <div class="spellcasting-header"></div>
+                            <div class="spell-slots"></div>
+                            <div class="spells-known-list"></div>
+                        </section>
+                    </div>
+                    <section class="sheet-section" id="sheet-gear">
+                        <h3 class="sheet-section__title">In hand and worn</h3>
+                        <div class="equipment-slots"></div>
+                    </section>
                     <section class="sheet-section">
-                        <h3 class="sheet-section__title">Proficiencies</h3>
+                        <h3 class="sheet-section__title">Carried</h3>
+                        <ul class="inventory-list"></ul>
+                    </section>
+                    <section class="sheet-section" id="currency-section" style="display:none">
+                        <h3 class="sheet-section__title">Coins</h3>
+                        <div class="currency-display"></div>
+                    </section>
+                    <section class="sheet-section">
+                        <h3 class="sheet-section__title">Languages and training</h3>
                         <div class="proficiencies-summary"></div>
                     </section>
                 </div>
             </div>
 
-            <!-- Spells Tab -->
-            <div class="tab-content" data-tab="spells">
+            <div class="tab-content" data-tab="journal">
                 <div class="tab-scroll">
+                    <div id="journal"></div>
                     <section class="sheet-section">
-                        <div class="spellcasting-header"></div>
-                    </section>
-
-                    <section class="sheet-section">
-                        <h3 class="sheet-section__title">Spell Slots</h3>
-                        <div class="spell-slots"></div>
-                    </section>
-
-                    <section class="sheet-section">
-                        <div class="spells-known-list"></div>
-                    </section>
-                </div>
-            </div>
-
-            <!-- Inventory Tab -->
-            <div class="tab-content" data-tab="inventory">
-                <div class="tab-scroll">
-                    <section class="sheet-section">
-                        <h3 class="sheet-section__title">Equipment</h3>
-                        <div class="equipment-slots"></div>
-                    </section>
-
-                    <section class="sheet-section">
-                        <h3 class="sheet-section__title">Inventory</h3>
-                        <ul class="inventory-list"></ul>
-                    </section>
-
-                    <section class="sheet-section" id="currency-section" style="display:none">
-                        <h3 class="sheet-section__title">Currency</h3>
-                        <div class="currency-display"></div>
+                        <h3 class="sheet-section__title">This page</h3>
+                        <div class="settings">
+                            <button type="button" class="settings__btn" id="notify-btn"></button>
+                            <button type="button" class="settings__btn" id="mute-btn"></button>
+                        </div>
+                        <details class="session-log">
+                            <summary>Connection log (<span class="system-section__count">0</span>)</summary>
+                            <div class="system-section__messages"></div>
+                        </details>
                     </section>
                 </div>
             </div>
         </div>
 
-        <!-- Bottom Tab Navigation (Fixed) -->
-        <nav class="tab-bar">
-            <button class="tab-bar__btn tab-bar__btn--active" data-tab="game">
-                <span class="tab-bar__icon">&#9876;</span>
-                <span class="tab-bar__label">Game</span>
-            </button>
-            <button class="tab-bar__btn" data-tab="character">
-                <span class="tab-bar__icon">&#9823;</span>
-                <span class="tab-bar__label">Char</span>
-            </button>
-            <button class="tab-bar__btn" data-tab="spells">
-                <span class="tab-bar__icon">&#10024;</span>
-                <span class="tab-bar__label">Spells</span>
-            </button>
-            <button class="tab-bar__btn" data-tab="inventory">
-                <span class="tab-bar__icon">&#127890;</span>
-                <span class="tab-bar__label">Inv</span>
-            </button>
+        <nav class="tab-bar" aria-label="Pages">
+            <button type="button" class="tab-bar__btn tab-bar__btn--active" data-tab="game">Story</button>
+            <button type="button" class="tab-bar__btn" data-tab="map">Map</button>
+            <button type="button" class="tab-bar__btn" data-tab="character">Sheet</button>
+            <button type="button" class="tab-bar__btn" data-tab="journal">Journal</button>
         </nav>
     </div>
 
     <script>
-        // Injected by server — do not edit
-        window.PARTY_CONFIG = {
-            token: '{token}',
-            playerId: '{player_id}',
-            playerName: '{player_name}',
-            vapidPublicKey: '{vapid_public_key}',
-        };
+        // Injected by server; do not edit
+        window.PARTY_CONFIG = {party_config};
     </script>
     <script src="/static/app.js?v={asset_version}"></script>
+    <script src="/static/table.js?v={asset_version}"></script>
 </body>
 </html>

@@ -242,8 +242,8 @@ class TestPartyServerRoutes:
         response = client.get(f"/play?token={token}")
 
         assert response.status_code == 200
-        assert "Party Mode" in response.text
-        assert "aragorn" in response.text
+        assert "at the table</title>" in response.text
+        assert '"playerId": "aragorn"' in response.text
 
     def test_get_play_missing_token(self, party_server: PartyServer) -> None:
         """Test GET /play without token."""

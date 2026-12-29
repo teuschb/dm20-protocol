@@ -25,7 +25,9 @@ dependencies = [
     "qrcode[pil]>=7.0",
     "shortuuid>=1.0.13",
     "typing-extensions>=4.0.0",
+    "uvicorn>=0.30",
     "watchdog>=3.0.0",
+    "websockets>=13",
 ]
 
 [project.optional-dependencies]

@@ -36,14 +36,11 @@
     var renderedMsgIds = {};
     let isConnected = false;
     let pendingActionId = null;
-    let privateMessagesExpanded = false;
-    let privateMessageCount = 0;
-    let systemMessagesExpanded = false;
     let systemMessageCount = 0;
     let lastSystemText = null;
     let connectedAnnounced = false;
     // fix 17: feed pagination state
-    var FEED_VISIBLE_COUNT = 10;
+    var FEED_VISIBLE_COUNT = 30;
     var feedMessageEls = [];
     var feedShowAll = false;
     var feedToggleEl = null;
@@ -65,14 +62,8 @@
     const dom = {
         connectionDot: $('.connection-dot'),
         narrativeFeed: $('.narrative-feed'),
-        privateToggle: $('.private-section__toggle'),
-        privateMessages: $('.private-section__messages'),
-        privateCount: $('.private-section__count'),
-        privateArrow: $('.private-section__toggle-arrow'),
-        systemToggle: $('.system-section__toggle'),
         systemMessages: $('.system-section__messages'),
         systemCount: $('.system-section__count'),
-        systemArrow: $('.system-section__toggle-arrow'),
         actionInput: $('.action-bar__input'),
         actionSend: $('.action-bar__send'),
         actionStatus: $('.action-bar__status'),
@@ -112,6 +103,9 @@
     function switchTab(tabName) {
         if (tabName === activeTab) return;
         activeTab = tabName;
+        var pressed = document.querySelector('.tab-bar__btn[data-tab="' + tabName + '"]');
+        if (pressed) pressed.classList.remove('has-news');
+        if (tabName === 'game') setTimeout(markSeen, 50);
 
         // Update content visibility
         $$('.tab-content').forEach(function (el) {
@@ -235,6 +229,8 @@
                     addSystemMessage('Connected as ' + PLAYER_NAME);
                 }
                 fetchCharacter();
+                if (window.DM20Table) window.DM20Table.refresh(50);
+                settle();
                 break;
 
             case 'narrative':
@@ -272,6 +268,11 @@
             case 'character_changed':
                 // live sheet update: server pinged; re-fetch through the checked route
                 scheduleCharacterRefresh(400);
+                if (window.DM20Table) window.DM20Table.refresh(400);
+                break;
+
+            case 'table_changed':
+                if (window.DM20Table) window.DM20Table.refresh(150);
                 break;
 
             case 'combat_state':
@@ -335,22 +336,120 @@
         return f.scrollHeight - f.scrollTop - f.clientHeight < 120;
     }
 
-    function appendToFeed(el) {
-        if (!dom.narrativeFeed) return;
+    // Messages arrive from two places (the DM's replies over the socket, the player's own
+    // posts from /table), so each is placed by its time rather than by arrival.
+    function appendToFeed(el, timestamp) {
+        var feed = dom.narrativeFeed;
+        if (!feed) return;
+        var empty = document.getElementById('empty-state');
+        if (empty) empty.remove();
         var stick = isFeedNearBottom();
-        dom.narrativeFeed.appendChild(el);
-        if (stick) dom.narrativeFeed.scrollTop = dom.narrativeFeed.scrollHeight;
+        var at = timestamp ? Date.parse(timestamp) : NaN;
+        el.dataset.at = isNaN(at) ? Infinity : at;
+        var before = null;
+        if (!isNaN(at)) {
+            for (var n = feed.lastElementChild; n && n.dataset.at !== undefined && Number(n.dataset.at) > at; n = n.previousElementSibling) before = n;
+        }
+        feed.insertBefore(el, before);
+        placeUnreadLine();
+        if (settling) settle();
+        else if (stick) feed.scrollTop = feed.scrollHeight;
+        else if (!el.classList.contains('message--action')) showJump(el);
     }
+
+    // ----- where the player left off -----
+    var SEEN_KEY = 'dm20-seen-' + PLAYER_ID;
+    var seenAt = Number(localStorage.getItem(SEEN_KEY) || 0);   // when this visit began
+    var settling = true, settleTimer = null, unreadLine = null, jumpTo = null;
+
+    function placeUnreadLine() {
+        if (!seenAt || !settling) return;
+        if (unreadLine) unreadLine.remove();
+        unreadLine = null;
+        var all = dom.narrativeFeed.querySelectorAll('.message--narrative, .message--private');
+        for (var i = 0; i < all.length; i++) {
+            if (Number(all[i].dataset.at) > seenAt) {
+                if (i === 0) return;               // everything is new: no line needed
+                unreadLine = document.createElement('div');
+                unreadLine.className = 'new-line';
+                unreadLine.textContent = 'New since you were here';
+                unreadLine.dataset.at = Number(all[i].dataset.at) - 1;
+                all[i].before(unreadLine);
+                return;
+            }
+        }
+    }
+
+    // The backlog lands as a burst of messages. Once it stops, start reading at the first
+    // unread one (or the bottom when there is none).
+    function settle() {
+        clearTimeout(settleTimer);
+        settleTimer = setTimeout(function () {
+            var feed = dom.narrativeFeed;
+            settling = false;
+            if (unreadLine) feed.scrollTop = Math.max(0, unreadLine.offsetTop - feed.offsetTop - 10);
+            else {
+                var last = feedMessageEls[feedMessageEls.length - 1];
+                feed.scrollTop = last && last.offsetHeight > feed.clientHeight ? last.offsetTop - feed.offsetTop - 10 : feed.scrollHeight;
+            }
+            markSeen();
+        }, 350);
+    }
+
+    function markSeen() {
+        if (settling || !isLooking() || activeTab !== 'game') return;
+        if (isFeedNearBottom()) {
+            var last = 0;
+            feedMessageEls.forEach(function (m) { if (isFinite(m.dataset.at)) last = Math.max(last, Number(m.dataset.at)); });
+            if (last) localStorage.setItem(SEEN_KEY, String(last));
+            hideJump();
+        }
+    }
+
+    function showJump(el) {
+        var btn = document.getElementById('jump');
+        if (!btn) return;
+        if (!jumpTo) jumpTo = el;
+        var isPrivate = el.classList.contains('message--private');
+        btn.textContent = isPrivate ? 'A private note for you' : 'New from the DM';
+        btn.classList.toggle('jump--private', isPrivate);
+        if (isPrivate) jumpTo = el;
+        btn.hidden = false;
+    }
+
+    function hideJump() {
+        var btn = document.getElementById('jump');
+        if (btn) btn.hidden = true;
+        jumpTo = null;
+    }
+
+    // Shown right after sending, and again after a reload, so a player can see what they said.
+    var ownPosts = {};
+    function addOwnPost(id, text, timestamp, isPrivate) {
+        if (id && ownPosts[id]) return;
+        if (id) ownPosts[id] = true;
+        var el = createMessageEl(isPrivate ? 'message--action message--action-private' : 'message--action',
+            isPrivate ? 'You, to the DM only' : 'You', text, timestamp);
+        appendToFeed(el, timestamp);
+        registerFeedMessage(el);
+    }
+
+    window.DM20App = {
+        onTable: function (data) {
+            (data.mine || []).forEach(function (a) { addOwnPost(a.id, a.text, a.timestamp, a.private); });
+            dmWatching = data.dm_watching === true;
+            setDmPresence(data.dm_last_active);
+        },
+    };
 
     // fix 16: render narrative text instantly. The old word-by-word
     // typewriter effect made every reload jarring — a full backlog replay
     // started 30+ simultaneous typing animations. Text just appears now.
-    function typeTextInto(contentEl, text) {
-        var stick = isFeedNearBottom();
-        contentEl.innerHTML = renderMarkdown(text);
-        if (stick && dom.narrativeFeed) {
-            dom.narrativeFeed.scrollTop = dom.narrativeFeed.scrollHeight;
-        }
+    // Text is filled in before the element joins the feed, so scrolling can take its full height
+    // into account: a reply taller than the screen is shown from its first line, not its last.
+    function showFromTop(el) {
+        var feed = dom.narrativeFeed;
+        if (feed && !settling && el.offsetHeight > feed.clientHeight - 40) feed.scrollTop = el.offsetTop - feed.offsetTop - 10;
     }
 
     // Thinking indicator: shown while DM is processing, hidden when narrative arrives
@@ -439,7 +538,6 @@
         var headerEl = document.createElement('div');
         headerEl.className = 'message__header';
         headerEl.innerHTML =
-            '<span class="message__sender">Narrator</span>' +
             '<span class="message__timestamp">' + formatTime(msg.timestamp) + '</span>';
 
         var contentEl = document.createElement('div');
@@ -447,50 +545,31 @@
 
         el.appendChild(headerEl);
         el.appendChild(contentEl);
-        appendToFeed(el);
+        contentEl.innerHTML = renderMarkdown(text);
+        var follow = isFeedNearBottom();
+        appendToFeed(el, msg.timestamp);
         registerFeedMessage(el);  // fix 17: feed pagination
 
-        // Reveal text word-by-word for a live, streaming feel
-        typeTextInto(contentEl, text);
+        if (follow) showFromTop(el);
     }
 
+    // A private note sits in the story where it happened. If the player is reading further up,
+    // the button that appears takes them to it, so others' activity can't push it out of sight.
+    var privateShown = {};
     function addPrivateMessage(msg) {
-        var sender = msg.from || 'DM';
-        // Server sends private text in "private" field
-        var text = msg.content || msg.private || msg.narrative || '';
-
-        function makePrivateEl() {
-            var el = document.createElement('div');
-            el.className = 'message message--private';
-            el.innerHTML =
-                '<div class="message__header">' +
-                '<span class="message__sender">' + escapeHtml(sender) + ' (private)</span>' +
-                '<span class="message__timestamp">' + formatTime(msg.timestamp) + '</span>' +
-                '</div>' +
-                '<div class="message__content">' + renderMarkdown(text) + '</div>';
-            return el;
-        }
-
-        if (dom.privateMessages) {
-            var panelEl = makePrivateEl();
-            panelEl.classList.add('message--private-new');
-            dom.privateMessages.appendChild(panelEl);
-            privateMessageCount++;
-            if (dom.privateCount) {
-                dom.privateCount.textContent = privateMessageCount;
-            }
-            // Auto-expand the (pinned) Private Messages panel so the newest DM
-            // reply is always visible and can't be pushed off-screen by other
-            // players' activity in the shared feed below.
-            expandPrivateMessages();
-            panelEl.scrollIntoView({ block: 'nearest' });
-            setTimeout(function () {
-                panelEl.classList.remove('message--private-new');
-            }, 2000);
-        }
-
-        // fix 12: private messages live only in the pinned DM panel now —
-        // the main feed carries party-wide narration only.
+        var text = msg.content || msg.private || '';
+        if (!text.trim() || (msg.id && privateShown[msg.id])) return;
+        if (msg.id) privateShown[msg.id] = true;
+        var el = document.createElement('div');
+        el.className = 'message message--private';
+        el.innerHTML =
+            '<div class="message__header">' +
+            '<span class="message__sender">Only you see this</span>' +
+            '<span class="message__timestamp">' + formatTime(msg.timestamp) + '</span>' +
+            '</div>' +
+            '<div class="message__content">' + renderMarkdown(text) + '</div>';
+        appendToFeed(el, msg.timestamp);
+        registerFeedMessage(el);
     }
 
     function addSystemMessage(content) {
@@ -520,18 +599,35 @@
         return div.innerHTML;
     }
 
-    // Minimal markdown renderer — escapes HTML first, then applies inline patterns.
-    // Safe: markup is injected only after HTML escaping prevents XSS.
+    // Small markdown renderer. The text is HTML-escaped first; markup is added only after that.
+    function inlineMarkdown(s) {
+        return s
+            .replace(/`([^`\n]+)`/g, '<code>$1</code>')
+            .replace(/\*\*([^\n]+?)\*\*/g, '<strong>$1</strong>')
+            .replace(/\*([^\s*][^\n*]*?)\*/g, '<em>$1</em>')
+            .replace(/(^|[\s(\u201c"])_([^\n_]+)_(?=$|[\s).,!?;:\u201d"])/g, '$1<em>$2</em>');
+    }
+
     function renderMarkdown(text) {
         if (!text) return '';
-        var s = escapeHtml(text);
-        // Bold: **text**
-        s = s.replace(/\*\*([\s\S]*?)\*\*/g, '<strong>$1</strong>');
-        // Italic: *text*
-        s = s.replace(/\*([\s\S]*?)\*/g, '<em>$1</em>');
-        // Newlines → <br>
-        s = s.replace(/\n/g, '<br>');
-        return s;
+        var html = '', para = [], items = [], quote = [];
+        function flush() {
+            if (para.length) html += '<p>' + inlineMarkdown(para.join('\n')).replace(/\n/g, '<br>') + '</p>';
+            if (items.length) html += '<ul>' + items.map(function (i) { return '<li>' + inlineMarkdown(i) + '</li>'; }).join('') + '</ul>';
+            if (quote.length) html += '<blockquote>' + inlineMarkdown(quote.join('\n')).replace(/\n/g, '<br>') + '</blockquote>';
+            para = []; items = []; quote = [];
+        }
+        escapeHtml(text).split('\n').forEach(function (line) {
+            var m;
+            if (!line.trim()) flush();
+            else if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) { flush(); html += '<hr>'; }
+            else if ((m = line.match(/^\s*#{1,6}\s+(.*)$/))) { flush(); html += '<h4>' + inlineMarkdown(m[1]) + '</h4>'; }
+            else if ((m = line.match(/^\s*(?:[-*\u2022]|\d+[.)])\s+(.*)$/))) { if (para.length || quote.length) flush(); items.push(m[1]); }
+            else if ((m = line.match(/^\s*&gt;\s?(.*)$/))) { if (para.length || items.length) flush(); quote.push(m[1]); }
+            else { if (items.length || quote.length) flush(); para.push(line); }
+        });
+        flush();
+        return html;
     }
 
 
@@ -563,7 +659,7 @@
                 if (data.success) {
                     pendingActionId = data.action_id;
                     input.value = '';
-                    setActionStatus(sendingPrivate ? 'Whisper sent' : 'Action sent', 'queued');
+                    setActionStatus(sendingPrivate ? 'Sent to the DM only' : 'Sent', 'queued');
 
                     // Whisper mode now stays toggled until the player explicitly untoggles it
                     // (previously reset to public after every send)
@@ -575,16 +671,15 @@
                         }
                     }, 3000);
 
-                    var cssClass = sendingPrivate ? 'message--action message--action-private' : 'message--action';
-                    var label = sendingPrivate ? PLAYER_NAME + ' \uD83E\uDD2B' : PLAYER_NAME;
-                    var el = createMessageEl(cssClass, label, text, new Date().toISOString());
-                    appendToFeed(el);
+                    fitInput();
+                    addOwnPost(data.action_id, text, new Date().toISOString(), sendingPrivate);
+                    dom.narrativeFeed.scrollTop = dom.narrativeFeed.scrollHeight;
                 } else {
-                    setActionStatus('Error: ' + (data.error || 'Unknown'), 'error');
+                    setActionStatus('Not sent: ' + (data.error || 'unknown error') + '. Your text is still here.', 'error');
                 }
             })
             .catch(function (err) {
-                setActionStatus('Failed to send action', 'error');
+                setActionStatus('Not sent: no connection. Your text is still here, try again.', 'error');
                 console.error('Action submission error:', err);
             })
             .finally(function () {
@@ -592,6 +687,13 @@
                 if (dom.actionSend) dom.actionSend.disabled = false;
                 input.focus();
             });
+    }
+
+    function fitInput() {
+        var i = dom.actionInput;
+        if (!i) return;
+        i.style.height = 'auto';
+        i.style.height = (i.scrollHeight + 2) + 'px';
     }
 
     function updateActionStatus(actionId, status, errorMsg) {
@@ -652,28 +754,23 @@
         renderDmPresence();
     }
 
+    var dmWatching = false;   // the DM's session is listening for posts right now
     function renderDmPresence() {
         var el = document.getElementById('dm-presence');
         if (!el) return;
-        if (!dmLastActive) { el.hidden = true; return; }
-        var t = Date.parse(dmLastActive);
-        if (isNaN(t)) { el.hidden = true; return; }
-        var mins = Math.max(0, Math.floor((Date.now() - t) / 60000));
-        el.hidden = false;
-        el.classList.remove('dm-presence--here', 'dm-presence--recent', 'dm-presence--away');
-        if (mins < 2) {
-            el.textContent = '● DM is here';
-            el.classList.add('dm-presence--here');
-        } else if (mins < 35) {
-            el.textContent = '● DM active ' + mins + ' min ago';
-            el.classList.add('dm-presence--recent');
-        } else {
+        var t = Date.parse(dmLastActive || '');
+        var mins = isNaN(t) ? Infinity : Math.max(0, Math.floor((Date.now() - t) / 60000));
+        el.hidden = mins === Infinity && !dmWatching;
+        el.classList.toggle('dm-presence--here', mins < 2 || dmWatching);
+        if (mins < 2) el.textContent = 'DM is here';
+        else if (dmWatching) el.textContent = 'DM is listening';
+        else if (mins < 60) el.textContent = 'DM active ' + mins + ' min ago';
+        else if (mins !== Infinity) {
             var d = new Date(t);
-            var sameDay = d.toDateString() === new Date().toDateString();
             var when = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-            if (!sameDay) when = d.toLocaleDateString([], { weekday: 'short' }) + ' ' + when;
-            el.textContent = '○ DM away — last seen ' + when + ' (your posts are saved)';
-            el.classList.add('dm-presence--away');
+            if (d.toDateString() !== new Date().toDateString()) when = d.toLocaleDateString([], { weekday: 'short' }) + ' ' + when;
+            el.textContent = 'DM away since ' + when;
+            el.title = 'Your posts are saved and answered when the DM is back.';
         }
     }
     setInterval(renderDmPresence, 30000);
@@ -693,6 +790,10 @@
     }
 
     function notifyNew(msg, text, isPrivate) {
+        if (activeTab !== 'game' && !settling) {
+            var story = document.querySelector('.tab-bar__btn[data-tab="game"]');
+            if (story) story.classList.add('has-news');
+        }
         if (!((text || '') + '').trim()) return;
         if (msg.id) {
             if (notifiedIds[msg.id]) return;
@@ -729,8 +830,8 @@
         var btn = document.getElementById('notify-btn');
         if (!btn) return;
         var on = !!(window.Notification && Notification.permission === 'granted' && swRegistration);
-        btn.textContent = on ? '🔔' : '🔕';
-        btn.title = on ? 'Notifications on (change in browser settings)' : 'Notify me when the DM replies';
+        btn.textContent = on ? 'Notifications: on' : 'Notify me when the DM replies';
+        btn.title = on ? 'Change this in your browser settings' : '';
     }
 
     // Converts the VAPID public key (base64url, no padding) to the Uint8Array
@@ -864,7 +965,7 @@
         if (dom.headerName && data.name) {
             var displayName = data.name;
             if (data.player_name) {
-                displayName += ' (Player: ' + data.player_name + ')';
+                dom.headerName.title = 'Played by ' + data.player_name;
             }
             dom.headerName.textContent = displayName;
         }
@@ -890,13 +991,8 @@
 
         if (dom.hpFill) {
             dom.hpFill.style.width = hpPercent + '%';
-            if (hpPercent > 50) {
-                dom.hpFill.style.background = 'linear-gradient(90deg, #28a745, #34d058)';
-            } else if (hpPercent > 25) {
-                dom.hpFill.style.background = 'linear-gradient(90deg, #e6a817, #f0c040)';
-            } else {
-                dom.hpFill.style.background = 'linear-gradient(90deg, #c53131, #e74c3c)';
-            }
+            dom.hpFill.classList.toggle('hp-bar__fill--mid', hpPercent <= 50 && hpPercent > 25);
+            dom.hpFill.classList.toggle('hp-bar__fill--low', hpPercent <= 25);
         }
         if (dom.hpText) {
             dom.hpText.textContent = hp + '/' + maxHp;
@@ -917,6 +1013,9 @@
         if (dom.speedValue && data.speed !== undefined) {
             dom.speedValue.textContent = data.speed;
         }
+
+        var prof = document.getElementById('stat-prof');
+        if (prof && data.proficiency_bonus) prof.textContent = '+' + data.proficiency_bonus;
 
         // Conditions
         if (dom.conditions) {
@@ -1075,7 +1174,7 @@
                 html += '<span class="feature-item__source">(' + escapeHtml(f.source) + ')</span>';
             }
             if (f.description) {
-                html += '<div class="feature-item__desc">' + f.description + '</div>';
+                html += '<div class="feature-item__desc">' + escapeHtml(f.description) + '</div>';
             }
             li.innerHTML = html;
             dom.featuresList.appendChild(li);
@@ -1089,7 +1188,7 @@
         });
 
         if (features.length === 0 && legacyFeatures.length === 0) {
-            dom.featuresList.innerHTML = '<li class="feature-item" style="color:var(--text-muted)">No features yet</li>';
+            dom.featuresList.innerHTML = '<li class="feature-item" style="color:var(--soft)">No features yet</li>';
         }
     }
 
@@ -1114,7 +1213,7 @@
         });
 
         if (dom.proficienciesSummary.children.length === 0) {
-            dom.proficienciesSummary.innerHTML = '<div class="prof-group" style="color:var(--text-muted);font-size:0.85rem">No proficiencies recorded</div>';
+            dom.proficienciesSummary.innerHTML = '<div class="prof-group" style="color:var(--soft);font-size:0.85rem">No proficiencies recorded</div>';
         }
     }
 
@@ -1163,13 +1262,13 @@
         dom.spellSlots.innerHTML = '';
 
         if (!data.spell_slots) {
-            dom.spellSlots.innerHTML = '<span style="font-size:0.82rem;color:var(--text-muted)">No spell slots</span>';
+            dom.spellSlots.innerHTML = '<span style="font-size:0.82rem;color:var(--soft)">No spell slots</span>';
             return;
         }
 
         var slotLevels = Object.keys(data.spell_slots).sort(function (a, b) { return a - b; });
         if (slotLevels.length === 0) {
-            dom.spellSlots.innerHTML = '<span style="font-size:0.82rem;color:var(--text-muted)">No spell slots</span>';
+            dom.spellSlots.innerHTML = '<span style="font-size:0.82rem;color:var(--soft)">No spell slots</span>';
             return;
         }
 
@@ -1238,10 +1337,10 @@
 
                 var tagsHtml = '<div class="spell-entry__tags">';
                 if (spell.concentration) {
-                    tagsHtml += '<span class="spell-entry__tag spell-entry__tag--concentration">C</span>';
+                    tagsHtml += '<span class="spell-entry__tag spell-entry__tag--concentration">concentration</span>';
                 }
                 if (spell.ritual) {
-                    tagsHtml += '<span class="spell-entry__tag spell-entry__tag--ritual">R</span>';
+                    tagsHtml += '<span class="spell-entry__tag spell-entry__tag--ritual">ritual</span>';
                 }
                 tagsHtml += '</div>';
 
@@ -1249,7 +1348,7 @@
                 if (typeof spell === 'object') {
                     var sb = [];
                     if (spell.casting_time) sb.push('<b>Cast:</b> ' + escapeHtml(spell.casting_time));
-                    if (spell.range !== undefined && spell.range !== null && spell.range !== '') sb.push('<b>Range:</b> ' + escapeHtml(String(spell.range)) + (typeof spell.range === 'number' ? ' ft' : ''));
+                    if (spell.range !== undefined && spell.range !== null && spell.range !== '') sb.push('<b>Range:</b> ' + (spell.range === 0 ? 'self or touch' : escapeHtml(String(spell.range)) + (typeof spell.range === 'number' ? ' ft' : '')));
                     if (spell.duration) sb.push('<b>Duration:</b> ' + escapeHtml(spell.duration));
                     if (spell.components && spell.components.length) sb.push('<b>Components:</b> ' + escapeHtml(spell.components.join(', ')) + (spell.material_components ? ' (' + escapeHtml(spell.material_components) + ')' : ''));
                     if (sb.length || spell.description) {
@@ -1345,7 +1444,7 @@
 
         var inventory = data.inventory || [];
         if (inventory.length === 0) {
-            dom.inventoryList.innerHTML = '<li class="inventory-item" style="color:var(--text-muted);justify-content:center">Inventory is empty</li>';
+            dom.inventoryList.innerHTML = '<li class="inventory-item" style="color:var(--soft);justify-content:center">Inventory is empty</li>';
             return;
         }
 
@@ -1365,7 +1464,7 @@
             if (type) html += '<span class="inventory-item__type">' + escapeHtml(type) + '</span>';
             html += '</div>';
             html += '<div class="inventory-item__meta">';
-            if (equipped) html += '<span class="inventory-item__equipped-badge">E</span>';
+            if (equipped) html += '<span class="inventory-item__equipped-badge">in use</span>';
             if (qty) html += '<span class="inventory-item__qty">' + qty + '</span>';
             if (weight) html += '<span class="inventory-item__weight">' + weight + '</span>';
             html += '</div>';
@@ -1942,8 +2041,7 @@
                         }
                     }, 3000);
 
-                    var el = createMessageEl('message--action', PLAYER_NAME, text, new Date().toISOString());
-                    appendToFeed(el);
+                    addOwnPost(data.action_id, text, new Date().toISOString(), false);
                 } else {
                     setActionStatus('Error: ' + (data.error || 'Unknown'), 'error');
                 }
@@ -1973,42 +2071,6 @@
     }
 
 
-    // ===== Private Messages Toggle =====
-
-    function setPrivateMessagesExpanded(expanded) {
-        privateMessagesExpanded = expanded;
-        if (dom.privateMessages) {
-            dom.privateMessages.classList.toggle('private-section__messages--expanded', expanded);
-        }
-        if (dom.privateArrow) {
-            dom.privateArrow.classList.toggle('private-section__toggle-arrow--expanded', expanded);
-        }
-    }
-
-    function expandPrivateMessages() {
-        if (!privateMessagesExpanded) setPrivateMessagesExpanded(true);
-    }
-
-    function togglePrivateMessages() {
-        setPrivateMessagesExpanded(!privateMessagesExpanded);
-    }
-
-    // fix 12: Session-log panel expand/collapse
-    function setSystemMessagesExpanded(expanded) {
-        systemMessagesExpanded = expanded;
-        if (dom.systemMessages) {
-            dom.systemMessages.classList.toggle('system-section__messages--expanded', expanded);
-        }
-        if (dom.systemArrow) {
-            dom.systemArrow.classList.toggle('system-section__toggle-arrow--expanded', expanded);
-        }
-    }
-
-    function toggleSystemMessages() {
-        setSystemMessagesExpanded(!systemMessagesExpanded);
-    }
-
-
     // ===== Event Listeners =====
 
     function initEventListeners() {
@@ -2019,6 +2081,30 @@
                 submitAction();
             });
         }
+        if (dom.actionInput) {
+            // A draft survives a reload or a phone that drops the page.
+            var DRAFT = 'dm20-draft-' + PLAYER_ID;
+            dom.actionInput.value = sessionStorage.getItem(DRAFT) || '';
+            dom.actionInput.addEventListener('input', function () {
+                sessionStorage.setItem(DRAFT, dom.actionInput.value);
+                fitInput();
+            });
+            dom.actionForm.addEventListener('submit', function () { sessionStorage.removeItem(DRAFT); });
+            // Enter sends from a real keyboard; on a phone it starts a new line.
+            dom.actionInput.addEventListener('keydown', function (e) {
+                if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && window.matchMedia('(pointer: fine)').matches) {
+                    e.preventDefault();
+                    dom.actionForm.requestSubmit();
+                }
+            });
+            fitInput();
+        }
+        if (dom.narrativeFeed) dom.narrativeFeed.addEventListener('scroll', markSeen, { passive: true });
+        var jump = document.getElementById('jump');
+        if (jump) jump.addEventListener('click', function () {
+            if (jumpTo) dom.narrativeFeed.scrollTop = jumpTo.offsetTop - dom.narrativeFeed.offsetTop - 10;
+            hideJump();
+        });
 
         // Tab bar buttons
         $$('.tab-bar__btn').forEach(function (btn) {
@@ -2027,24 +2113,16 @@
             });
         });
 
-        // Private messages toggle (section at the top)
-        if (dom.privateToggle) {
-            dom.privateToggle.addEventListener('click', togglePrivateMessages);
-        }
-
-        // fix 12: Session-log toggle
-        if (dom.systemToggle) {
-            dom.systemToggle.addEventListener('click', toggleSystemMessages);
-        }
-
-        // Private mode button (🤫) — toggle DM-only message mode
+        // Private mode button — toggle DM-only message mode
         if (dom.privateBtn) {
             dom.privateBtn.addEventListener('click', function () {
                 isPrivateMode = !isPrivateMode;
                 dom.privateBtn.classList.toggle('action-bar__private-toggle--active', isPrivateMode);
+                dom.privateBtn.setAttribute('aria-pressed', String(isPrivateMode));
+                dom.actionForm.parentNode.classList.toggle('action-bar--whisper', isPrivateMode);
                 if (dom.actionInput) {
                     dom.actionInput.placeholder = isPrivateMode
-                        ? 'Whisper to the DM\u2026'
+                        ? 'Only the DM sees this'
                         : 'What do you do?';
                     dom.actionInput.focus();
                 }
@@ -2053,11 +2131,11 @@
 
         // Mute button
         if (dom.muteBtn) {
-            dom.muteBtn.textContent = audioMuted ? '🔇' : '🔊';
+            dom.muteBtn.textContent = audioMuted ? 'Read aloud: off' : 'Read aloud: on';
             dom.muteBtn.addEventListener('click', function () {
                 audioMuted = !audioMuted;
                 localStorage.setItem('audioMuted', audioMuted);
-                dom.muteBtn.textContent = audioMuted ? '🔇' : '🔊';
+                dom.muteBtn.textContent = audioMuted ? 'Read aloud: off' : 'Read aloud: on';
             });
         }
     }
@@ -2069,6 +2147,7 @@
         initEventListeners();
         initSTT();
         connect();
+        fetchCharacter();   // the sheet doesn't need the socket
     }
 
     if (document.readyState === 'loading') {

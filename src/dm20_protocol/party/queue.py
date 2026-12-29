@@ -198,6 +198,11 @@ class ActionQueue:
             action = self._actions.get(action_id)
             return action["status"] if action else None
 
+    def get_all(self) -> list[dict[str, Any]]:
+        """Copies of every action, oldest first."""
+        with self._lock:
+            return [dict(a) for a in self._actions.values()]
+
     def get_pending_count(self) -> int:
         """Return the number of pending actions."""
         with self._lock:

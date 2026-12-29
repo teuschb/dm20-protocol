@@ -491,6 +491,10 @@ class SRDSource(RulebookSourceBase):
             spellcasting = SpellcastingInfo(
                 level=sc.get("level", 1),
                 spellcasting_ability=sc.get("spellcasting_ability", {}).get("index", "").upper(),
+                spell_slots={
+                    row.get("level", 1): [row["spellcasting"].get(f"spell_slots_level_{n}", 0) for n in range(1, 10)]
+                    for row in levels_data if row.get("spellcasting")
+                } or None,
             )
 
         return ClassDefinition(
@@ -500,6 +504,10 @@ class SRDSource(RulebookSourceBase):
             proficiencies=[p["name"] for p in data.get("proficiencies", [])],
             saving_throws=[st["name"] for st in data.get("saving_throws", [])],
             starting_equipment=[e.get("equipment", {}).get("name", "") for e in data.get("starting_equipment", [])],
+            starting_equipment_options=[o for o in data.get("starting_equipment_options") or [] if isinstance(o, dict)],
+            proficiency_choices=next(
+                (c for c in data.get("proficiency_choices") or [] if isinstance(c, dict)), {}
+            ) if self.version != "2014" else {},
             spellcasting=spellcasting,
             class_levels=class_levels,
             subclasses=[s["index"] for s in data.get("subclasses", [])],
@@ -788,6 +796,7 @@ class SRDSource(RulebookSourceBase):
             desc=_paras(data),
             starting_proficiencies=_names(profs),
             starting_equipment_options=[o for o in equip_opts if isinstance(o, dict)],
+            ability_options=_names(data.get("ability_scores")),
             feature=feature,
             source=self.source_id,
         )

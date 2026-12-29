@@ -594,24 +594,37 @@ class RulebookManager:
 
         return manager
 
+    def _restore_cache_dir(self) -> Path | None:
+        """Where load_rulebook cached what this campaign uses.
+
+        load_rulebook caches in <data dir>/rulebook_cache, shared by every campaign. Restoring
+        from a separate per-campaign folder meant downloading the whole rulebook again on every
+        load, and losing it offline.
+        """
+        if not self._manifest_dir:
+            return None
+        own = self._manifest_dir / "cache"
+        shared = self._manifest_dir.parent.parent.parent / "rulebook_cache"
+        return shared if shared.is_dir() and not own.is_dir() else own
+
     async def _create_source_from_config(self, config: SourceConfig) -> RulebookSourceBase:
         """Create a source instance from its config."""
         if config.type == "srd":
             from .sources.srd import SRDSource
 
-            cache_dir = self._manifest_dir / "cache" if self._manifest_dir else None
+            cache_dir = self._restore_cache_dir()
             return SRDSource(version=config.version or "2014", cache_dir=cache_dir)
 
         elif config.type == "open5e":
             from .sources.open5e import Open5eSource
 
-            cache_dir = self._manifest_dir / "cache" if self._manifest_dir else None
+            cache_dir = self._restore_cache_dir()
             return Open5eSource(cache_dir=cache_dir)
 
         elif config.type == "5etools":
             from .sources.fivetools import FiveToolsSource
 
-            cache_dir = self._manifest_dir / "cache" if self._manifest_dir else None
+            cache_dir = self._restore_cache_dir()
             return FiveToolsSource(cache_dir=cache_dir)
 
         elif config.type == "custom":

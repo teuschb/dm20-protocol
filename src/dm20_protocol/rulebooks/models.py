@@ -363,6 +363,9 @@ class BackgroundDefinition(RulebookEntry):
     starting_equipment: list[str] = Field(default_factory=list)
     starting_equipment_options: list[dict[str, Any]] = Field(default_factory=list)
     feature: BackgroundFeature | None = Field(default=None)
+    ability_options: list[str] = Field(
+        default_factory=list, description="2024: abilities this background can raise"
+    )
     personality_traits: dict[str, Any] | None = Field(default=None)
     ideals: dict[str, Any] | None = Field(default=None)
     bonds: dict[str, Any] | None = Field(default=None)
