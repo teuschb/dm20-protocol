@@ -202,7 +202,7 @@ def _ensure_default_rulebooks() -> str:
         return ""
     manager = storage.rulebook_manager
     if manager and manager.sources:
-        return "Rulebooks loaded: " + ", ".join(manager.sources)
+        return "Rulebooks loaded: " + ", ".join(manager.priority)
     if not (storage.rulebook_cache_dir / "srd_2024").is_dir():
         return ""
     try:
@@ -225,7 +225,7 @@ def _ensure_default_rulebooks() -> str:
     except Exception as e:
         logger.warning(f"Default rulebooks not loaded: {e}")
         return f"⚠️ Default rulebooks not loaded ({e}); use load_rulebook."
-    return "Rulebooks loaded: " + ", ".join(manager.sources)
+    return "Rulebooks loaded: " + ", ".join(manager.priority)
 
 
 @mcp.tool

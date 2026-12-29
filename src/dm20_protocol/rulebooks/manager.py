@@ -174,12 +174,16 @@ class RulebookManager:
                 await source.load()
 
             with self._lock:
-                # Remove existing source with same ID if present
+                # A base rulebook goes under any custom one already loaded, so loading the SRD
+                # again never overrides a campaign's corrections.
                 if source.source_id in self._sources:
                     self._priority.remove(source.source_id)
 
                 self._sources[source.source_id] = source
-                self._priority.append(source.source_id)
+                at = len(self._priority)
+                if not source.source_id.startswith("custom"):
+                    at = next((i for i, sid in enumerate(self._priority) if sid.startswith("custom")), at)
+                self._priority.insert(at, source.source_id)
 
             self._save_manifest()
             logger.info(f"Loaded source: {source.source_id}")
