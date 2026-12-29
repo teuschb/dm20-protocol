@@ -105,6 +105,9 @@ def snapshot(storage: Any, campaign_dir: Path, player_id: str, actions: list[dic
     """Everything the page's status strip, map and journal need, for one player."""
     table = read_table(campaign_dir)
     names = {c.id: c.name for c in _characters(storage).values()}
+    if table is not None:  # a character the others can't see: only their own player gets the spot
+        own = [w for w in table.pop("own", []) if isinstance(w, dict) and w.get("name") == names.get(player_id)]
+        table["who"] = own + list(table.get("who", []))
     waiting = [names.get(a["player_id"], "Someone") for a in actions
                if a.get("status") in ("pending", "processing") and a["player_id"] != player_id
                and not a.get("private")]  # a whisper stays between that player and the DM

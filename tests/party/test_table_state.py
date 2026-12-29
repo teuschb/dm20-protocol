@@ -76,6 +76,15 @@ def test_combatant_missing_from_the_public_table_is_masked(table):
     assert names == ["Goblin", table_state.UNSEEN]
 
 
+def test_a_character_the_others_cannot_see_shows_only_to_their_player(table):
+    (table.dir / "table_public.json").write_text(json.dumps(
+        {"who": [{"name": "Bo", "side": "pc"}], "own": [{"name": "Ana O'Brien", "side": "pc", "at": "in the skiff"}]}))
+    assert [w["name"] for w in table.get(table.a)["table"]["who"]] == ["Ana O'Brien", "Bo"]
+    other = table.get(table.b)["table"]
+    assert [w["name"] for w in other["who"]] == ["Bo"] and "own" not in other
+    assert "skiff" not in json.dumps(other)
+
+
 def test_a_dying_character_keeps_their_turn_for_the_death_save(table):
     fight(("Ana O'Brien", 15, {}), ("Bo", 5, {}))
     table.storage.update_character(table.b.id, hit_points_current=0)
