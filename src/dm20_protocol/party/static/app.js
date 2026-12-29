@@ -1111,7 +1111,7 @@
         var abilityNames = ['strength', 'dexterity', 'constitution', 'intelligence', 'wisdom', 'charisma'];
         abilityNames.forEach(function (ability) {
             var mod = getAbilityMod(data.abilities, ability);
-            var isProficient = saveProfList.indexOf(ability) !== -1;
+            var isProficient = saveProfList.some(function (s) { return s.slice(0, 3) === ability.slice(0, 3); });  // 'STR' or 'strength'
             var bonus = mod + (isProficient ? profBonus : 0);
 
             var el = document.createElement('div');

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from .level_up_engine import LevelUpEngine
 from .models import AbilityScore, Character, Feature, Item, Spell
 from .rulebooks.manager import RulebookManager
 
@@ -352,6 +353,9 @@ def finish_character(
 ) -> list[str]:
     """Apply every 2024 starting choice. Returns lines saying what was chosen and what is open."""
     notes = apply_background(char, rm, background_bonuses)
+    extra = LevelUpEngine._flat_hp_per_level(char) * char.total_level  # Dwarven Toughness, Tough
+    char.hit_points_max += extra
+    char.hit_points_current += extra
     notes += apply_skills(char, rm, skills)
     char.tool_proficiencies = list(dict.fromkeys(
         p.removeprefix("Tool: ") for p in char.tool_proficiencies if not p.startswith("Saving Throw")))
@@ -364,6 +368,17 @@ def finish_character(
     notes.append(f"AC {char.armor_class}" + (f" ({worn})" if worn else " (unarmored)"))
     if any(t.lower() in ("skillful", "versatile") for t in char.race.traits):
         notes.append("STILL OPEN, Human: one extra skill (Skillful) and one extra Origin feat (Versatile)")
+    traits = {t.split(" (")[0].split(":")[0].lower() for t in char.race.traits}
+    if "keen senses" in traits:
+        notes.append("STILL OPEN, Elf: Keen Senses skill (Insight, Perception or Survival)")
+    line = next((t for t in ("elven lineage", "gnomish lineage", "draconic ancestor", "giant ancestry", "fiendish legacy")
+                 if t in traits or (t == "draconic ancestor" and char.race.name == "Dragonborn")), None)
+    if line and not char.race.subrace:
+        notes.append(f"STILL OPEN, {char.race.name}: {line.title()} (pass subrace, or add_features)")
+    for order, where in (("Divine Order", "Protector: Martial weapons and Heavy armor; Thaumaturge: a cantrip and better Arcana/Religion"),
+                         ("Primal Order", "Magician: a cantrip and better Arcana/Nature; Warden: Martial weapons and Medium armor")):
+        if any(f.name == order for f in char.features):
+            notes.append(f"STILL OPEN: {order} ({where})")
     if any(f.name == "Fighting Style" for f in char.features):
         notes.append("STILL OPEN: Fighting Style feat (Defense adds +1 AC in armor)")
     if any(f.name == "Expertise" for f in char.features):
