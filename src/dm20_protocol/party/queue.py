@@ -112,7 +112,7 @@ class ActionQueue:
         except OSError as e:
             logger.error(f"Failed to write action to JSONL: {e}")
 
-    def push(self, player_id: str, text: str, private: bool = False) -> str:
+    def push(self, player_id: str, text: str, private: bool = False, seen_by: Optional[list[str]] = None) -> str:
         """
         Add a new action to the queue.
 
@@ -120,6 +120,7 @@ class ActionQueue:
             player_id: The player submitting the action
             text: The action text
             private: If True, the action is a private message to the DM only
+            seen_by: Player ids whose pages may show this post
 
         Returns:
             The generated action_id
@@ -136,6 +137,8 @@ class ActionQueue:
                 "status": "pending",
                 "private": private,
             }
+            if seen_by and not private:
+                action["seen_by"] = list(seen_by)
 
             self._actions[action_id] = action
             self._pending.append(action_id)

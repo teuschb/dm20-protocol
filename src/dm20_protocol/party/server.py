@@ -774,7 +774,9 @@ This page is for the DM to verify the server is running.</p></body></html>"""
         if not action_text.strip():
             return JSONResponse({"error": "Empty action"}, status_code=400)
 
-        action_id = self.action_queue.push(player_id, action_text, private=is_private)
+        action_id = self.action_queue.push(
+            player_id, action_text, private=is_private,
+            seen_by=None if is_private else table_state.witnesses(self.storage, self.campaign_dir, player_id))
         await self.connection_manager.broadcast({"type": "table_changed"})
         logger.info(f"Action queued: {action_id} from {player_id} (private={is_private})")
 

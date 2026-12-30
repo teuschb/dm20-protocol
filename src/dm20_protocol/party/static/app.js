@@ -354,7 +354,7 @@
         placeUnreadLine();
         if (settling) settle();
         else if (stick) feed.scrollTop = feed.scrollHeight;
-        else if (!el.classList.contains('message--action')) showJump(el);
+        else if (!el.classList.contains('message--action') && !el.classList.contains('message--other')) showJump(el);
     }
 
     // ----- where the player left off -----
@@ -434,8 +434,20 @@
         registerFeedMessage(el);
     }
 
+    // What the others said, when the campaign lets players read each other's posts.
+    function addTheirPost(p) {
+        if (ownPosts[p.id]) return;
+        ownPosts[p.id] = true;
+        var el = createMessageEl('message--other', p.from, p.text, p.timestamp);
+        appendToFeed(el, p.timestamp);
+        registerFeedMessage(el);
+    }
+
+    var postsShown = false;
     window.DM20App = {
         onTable: function (data) {
+            (data.theirs || []).forEach(addTheirPost);
+            postsShown = data.show_posts === true;
             (data.mine || []).forEach(function (a) { addOwnPost(a.id, a.text, a.timestamp, a.private); });
             dmWatching = data.dm_watching === true;
             setDmPresence(data.dm_last_active);
@@ -659,7 +671,7 @@
                 if (data.success) {
                     pendingActionId = data.action_id;
                     input.value = '';
-                    setActionStatus(sendingPrivate ? 'Sent to the DM only' : 'Sent', 'queued');
+                    setActionStatus(sendingPrivate ? 'Sent to the DM only' : postsShown ? 'Sent. Players whose characters are with you can read it.' : 'Sent', 'queued');
 
                     // Whisper mode now stays toggled until the player explicitly untoggles it
                     // (previously reset to public after every send)

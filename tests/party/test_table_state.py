@@ -149,3 +149,63 @@ def test_someone_elsewhere_sees_their_own_place_and_not_the_map(table):
     mine, other = table.get(table.a)["table"], table.get(table.b)["table"]
     assert (mine["place"], mine["map"]) == ("Vault", None)
     assert other["place"] == "Mill" and "Vault" not in json.dumps(other)
+
+
+def seat(table, a=None, b=None, own=(), on=True):
+    rows = [{"name": c.name, "side": "pc", **({"place": p} if p else {})}
+            for c, p in ((table.a, a), (table.b, b)) if c.name not in own]
+    hid = [{"name": n, "side": "pc"} for n in own]
+    (table.dir / "table_public.json").write_text(json.dumps({"place": "Hall", "who": rows, "own": hid}))
+    (table.dir / "party").mkdir(exist_ok=True)
+    (table.dir / "party" / "settings.json").write_text(json.dumps({"show_posts": on}))
+
+
+def say(table, who, text, private=False):
+    r = table.client.post(f"/action?token={table.tokens[who.id]}", json={"action": text, "private": private})
+    assert r.json()["success"]
+
+
+def theirs(table, who):
+    return [(p["from"], p["text"]) for p in table.get(who)["theirs"]]
+
+
+def test_posts_are_not_shared_unless_the_campaign_says_so(table):
+    seat(table, on=False)
+    say(table, table.a, "I knock")
+    assert theirs(table, table.b) == [] and table.get(table.b)["show_posts"] is False
+    seat(table)   # switching it on doesn't open up what was written before
+    assert theirs(table, table.b) == []
+    say(table, table.a, "I knock again")
+    assert theirs(table, table.b) == [("Ana O'Brien", "I knock again")]
+    assert theirs(table, table.a) == []
+    seat(table, on=False)
+    assert theirs(table, table.b) == []
+
+
+def test_a_whisper_is_never_shared(table):
+    seat(table)
+    say(table, table.a, "I pocket the ring", private=True)
+    assert "pocket the ring" not in json.dumps(table.get(table.b))
+
+
+def test_only_those_who_were_there_can_read_a_post(table):
+    seat(table, a="the cellar")
+    say(table, table.a, "I open the chest")
+    say(table, table.b, "I wait in the hall")
+    seat(table)   # back together: what was said apart stays apart
+    assert theirs(table, table.b) == [] and theirs(table, table.a) == []
+
+
+def test_a_hidden_characters_posts_stay_hidden_but_they_hear_the_others(table):
+    seat(table, own=(table.b.name,))
+    say(table, table.b, "I creep behind the throne")
+    say(table, table.a, "Who's there?")
+    assert "throne" not in json.dumps(table.get(table.a))
+    assert theirs(table, table.b) == [("Ana O'Brien", "Who's there?")]
+
+
+def test_without_a_table_file_nobody_reads_others_posts(table):
+    seat(table)
+    (table.dir / "table_public.json").unlink()
+    say(table, table.a, "Hello?")
+    assert theirs(table, table.b) == []

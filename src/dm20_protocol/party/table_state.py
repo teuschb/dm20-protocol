@@ -25,6 +25,7 @@ PUBLIC_FILE = "table_public.json"
 WATCHING_FILE = "dm_watching"
 WATCHING_FOR = 45  # seconds
 UNSEEN = "Someone unseen"
+SETTINGS_FILE = "party/settings.json"
 
 
 def read_table(campaign_dir: Path) -> dict[str, Any] | None:
@@ -34,6 +35,33 @@ def read_table(campaign_dir: Path) -> dict[str, Any] | None:
     except (OSError, ValueError):
         return None
     return data if isinstance(data, dict) else None
+
+
+def shows_posts(campaign_dir: Path) -> bool:
+    """Whether this campaign's players read each other's posts: ``{"show_posts": true}`` in party/settings.json."""
+    try:
+        data = json.loads((campaign_dir / SETTINGS_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(data, dict) and data.get("show_posts") is True
+
+
+def witnesses(storage: Any, campaign_dir: Path, player_id: str) -> list[str]:
+    """The player characters who are with this one right now, so whose players may read a post made now.
+
+    Nobody, unless the table file places both of them: not when either is off elsewhere, or when the
+    others don't know the poster is there. It is decided as the post is made and never widened later.
+    """
+    table = read_table(campaign_dir)
+    if table is None or not shows_posts(campaign_dir):
+        return []
+    ids = {c.name: c.id for c in _characters(storage).values()}
+    pcs = [w for w in table.get("who") or [] if isinstance(w, dict) and w.get("side") == "pc" and w.get("name") in ids]
+    me = next((w for w in pcs if ids[w["name"]] == player_id), None)
+    if me is None:
+        return []
+    unseen = [w for w in table.get("own") or [] if isinstance(w, dict) and w.get("name") in ids]  # hiding, but listening
+    return [ids[w["name"]] for w in pcs + unseen if w is not me and w.get("place") == me.get("place")]
 
 
 def combat_view(storage: Any, table: dict[str, Any] | None, player_id: str) -> dict[str, Any]:
@@ -129,7 +157,12 @@ def snapshot(storage: Any, campaign_dir: Path, player_id: str, actions: list[dic
                and not a.get("private")]  # a whisper stays between that player and the DM
     mine = [{"id": a["id"], "text": a["text"], "timestamp": a["timestamp"], "private": bool(a.get("private")),
              "status": a.get("status")} for a in actions if a["player_id"] == player_id]
+    theirs = [{"id": a["id"], "from": names.get(a["player_id"], "Someone"), "text": a["text"], "timestamp": a["timestamp"]}
+              for a in actions if a["player_id"] != player_id and not a.get("private") and player_id in (a.get("seen_by") or [])]
+    shows = shows_posts(campaign_dir)
     return {
+        "show_posts": shows,
+        "theirs": theirs[-40:] if shows else [],
         "table": table,
         "combat": combat_view(storage, table, player_id),
         "party": party_view(storage, player_id),

@@ -133,6 +133,10 @@ ul, ol { list-style: none; }
 @media (min-width: 700px) { .message--action { margin-right: max(0px, calc((100% - var(--measure)) / 2)); max-width: 480px; } }
 .message--action .message__content { white-space: pre-wrap; }
 .message--action .message__sender { color: var(--you); font-weight: 600; }
+.message--other { padding: 9px 13px; background: var(--raise); border-radius: 12px 12px 12px 3px; width: fit-content; max-width: 85%; }
+@media (min-width: 700px) { .message--other { max-width: 480px; } }
+.message--other .message__content { white-space: pre-wrap; }
+.message--other .message__sender { color: var(--ink); font-weight: 600; }
 .message--action-private { background: var(--whisper-wash); }
 .message--action-private .message__sender { color: var(--whisper); }
 .message--private { padding: 11px 14px 13px; background: var(--whisper-wash); border-radius: 8px; }
