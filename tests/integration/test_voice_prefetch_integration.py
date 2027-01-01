@@ -374,6 +374,7 @@ class TestPrefetchAfterNextTurn:
             {"name": "Hero", "initiative": 10},
         ]
         gs.current_turn = "Goblin"
+        gs.combat_round = 1
         gs.model_dump.return_value = {"in_combat": True, "current_turn": "Hero"}
         mock_stor.get_game_state.return_value = gs
 

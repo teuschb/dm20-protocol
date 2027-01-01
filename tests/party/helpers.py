@@ -41,7 +41,7 @@ class SimulatedPlayer:
 
     def get_action_status(self, action_id: str) -> dict[str, Any]:
         """GET /action/{id}/status."""
-        resp = self.client.get(f"/action/{action_id}/status")
+        resp = self.client.get(f"/action/{action_id}/status?token={self.token}")
         return resp.json()
 
     def get_character(self, target_id: str) -> tuple[int, dict[str, Any]]:

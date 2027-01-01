@@ -28,6 +28,7 @@ import re
 import threading
 import time
 from datetime import datetime
+from html import escape
 from pathlib import Path
 from typing import TYPE_CHECKING, Optional
 
@@ -48,7 +49,7 @@ from dm20_protocol.claudmaster.pc_tracking import PCRegistry
 from dm20_protocol.permissions import PermissionResolver
 from dm20_protocol.storage import DnDStorage
 
-from . import bridge
+from . import bridge, table_state
 from .auth import TokenManager, detect_host_ip
 from .push import PushKeys, PushSender, PushSubscriptionStore, validate_push_endpoint
 from .queue import ActionQueue, ResponseQueue
@@ -58,6 +59,7 @@ if TYPE_CHECKING:
     from dm20_protocol.voice.streaming import AudioStreamManager
 
 logger = logging.getLogger("dm20-protocol.party")
+MAX_POST_BYTES = 64 * 1024  # a player's post; about ten thousand words
 
 
 # Global server state
@@ -596,6 +598,7 @@ class PartyServer:
             Route("/action/{action_id}/status", self.get_action_status, methods=["GET"]),
             Route("/character/{player_id}", self.get_character, methods=["GET"]),
             Route("/status", self.get_status, methods=["GET"]),
+            Route("/table", self.get_table, methods=["GET"]),
             Route("/push/vapid-key", self.get_vapid_public_key, methods=["GET"]),
             Route("/push/subscribe", self.post_push_subscribe, methods=["POST"]),
             Route("/push/unsubscribe", self.post_push_unsubscribe, methods=["POST"]),
@@ -617,7 +620,6 @@ h1{{color:#e94560;font-size:2em}}p{{color:#a0a0b0;line-height:1.6}}.status{{back
 <body><h1>DM20 Party Mode</h1>
 <div class="status"><p>Server is running</p>
 <p><strong>{len(connected)}</strong> player(s) connected</p>
-{"".join(f'<span class="badge">{p}</span>' for p in connected) if connected else '<p style="color:#666">No players connected yet</p>'}
 </div>
 <p>Players should use their personal QR code or URL to connect.<br>
 This page is for the DM to verify the server is running.</p></body></html>"""
@@ -659,16 +661,19 @@ This page is for the DM to verify the server is running.</p></body></html>"""
                     display_name = char.name
             except Exception:
                 pass  # Fallback to player_id if lookup fails
-        html = html.replace("{player_id}", player_id)
-        html = html.replace("{player_name}", display_name)
-        html = html.replace("{token}", token)
-        html = html.replace("{vapid_public_key}", self.push_keys.public_key_b64)
+        # JSON for the script (a name like O'Brien must not end the string), escaped text for the page.
+        config = json.dumps({
+            "token": token, "playerId": player_id, "playerName": display_name,
+            "vapidPublicKey": self.push_keys.public_key_b64,
+        }).replace("<", "\\u003c")
+        html = html.replace("{party_config}", config)
+        html = html.replace("{player_name}", escape(display_name))
         # A Map button appears only when the campaign has a map page.
         map_link = ""
         if self._map_file().exists():
             map_link = (
-                f'<a class="mute-btn" id="map-btn" href="/map?token={token}" '
-                'target="_blank" rel="noopener" title="Open the map">🗺️</a>'
+                f'<a class="map-link" id="map-btn" href="/map?token={token}" '
+                'target="_blank" rel="noopener">Open the campaign map</a>'
             )
         html = html.replace("{map_link}", map_link)
         # Content hash of the page's assets, so a reload after a server
@@ -719,7 +724,7 @@ This page is for the DM to verify the server is running.</p></body></html>"""
     @staticmethod
     def _asset_version(static_dir: Path) -> str:
         digest = hashlib.sha256()
-        for name in ("app.js", "style.css"):
+        for name in ("app.js", "table.js", "style.css"):
             try:
                 digest.update((static_dir / name).read_bytes())
             except OSError:
@@ -752,17 +757,27 @@ This page is for the DM to verify the server is running.</p></body></html>"""
         if gate_error:
             return JSONResponse({"error": gate_error}, status_code=403)
 
+        raw = b""
+        async for chunk in request.stream():
+            raw += chunk
+            if len(raw) > MAX_POST_BYTES:
+                return JSONResponse({"error": "That post is too long"}, status_code=413)
         try:
-            body = await request.json()
+            body = json.loads(raw)
             action_text = body.get("action", "")
-            is_private = bool(body.get("private", False))
+            is_private = body.get("private", False) is True
         except Exception as e:
             return JSONResponse({"error": f"Invalid request: {e}"}, status_code=400)
+        if not isinstance(action_text, str):
+            return JSONResponse({"error": "Invalid request: action must be text"}, status_code=400)
 
         if not action_text.strip():
             return JSONResponse({"error": "Empty action"}, status_code=400)
 
-        action_id = self.action_queue.push(player_id, action_text, private=is_private)
+        action_id = self.action_queue.push(
+            player_id, action_text, private=is_private,
+            seen_by=None if is_private else table_state.witnesses(self.storage, self.campaign_dir, player_id))
+        await self.connection_manager.broadcast({"type": "table_changed"})
         logger.info(f"Action queued: {action_id} from {player_id} (private={is_private})")
 
         return JSONResponse({
@@ -782,6 +797,9 @@ This page is for the DM to verify the server is running.</p></body></html>"""
         Returns:
             JSON response with action status
         """
+        token = request.headers.get("Authorization", "").replace("Bearer ", "") or request.query_params.get("token", "")
+        if not self.token_manager.validate_token(token):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
         action_id = request.path_params.get("action_id")
         if not action_id:
             return JSONResponse({"error": "Missing action_id"}, status_code=400)
@@ -894,13 +912,9 @@ This page is for the DM to verify the server is running.</p></body></html>"""
         if not requesting_player:
             return JSONResponse({"error": "Unauthorized"}, status_code=401)
 
-        # Check permission
-        allowed = self.permission_resolver.check_permission(
-            requesting_player,
-            "get_character",
-            player_id
-        )
-        if not allowed:
+        # A sheet can hold private notes, so each player reads their own; /table has everyone's
+        # name, hit points and conditions.
+        if requesting_player != player_id:
             return JSONResponse(
                 {"error": "Permission denied"},
                 status_code=403
@@ -918,6 +932,29 @@ This page is for the DM to verify the server is running.</p></body></html>"""
                 status_code=404
             )
 
+    async def get_table(self, request: Request) -> Response:
+        """Status strip, map and journal for the player holding the token (see table_state)."""
+        player_id = self.token_manager.validate_token(request.query_params.get("token", ""))
+        if not player_id:
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        view = table_state.snapshot(self.storage, self.campaign_dir, player_id, self.action_queue.get_all())
+        view["dm_last_active"] = self.dm_last_active
+        view["dm_watching"] = table_state.dm_watching(self.campaign_dir)
+        return JSONResponse(view, headers={"Cache-Control": "no-store"})
+
+    async def watch_table(self, every: float = 1.0) -> None:
+        """Tell the pages when the table file or the turn changes; they re-fetch /table."""
+        last = None
+        while True:
+            try:
+                now = await asyncio.to_thread(table_state.fingerprint, self.storage, self.campaign_dir)
+                if last is not None and now != last:
+                    await self.connection_manager.broadcast({"type": "table_changed"})
+                last = now
+            except Exception as exc:  # a bad read must not end the watch
+                logger.debug("table watch: %s", exc)
+            await asyncio.sleep(every)
+
     async def get_status(self, request: Request) -> Response:
         """
         Get server health and status information.
@@ -926,7 +963,8 @@ This page is for the DM to verify the server is running.</p></body></html>"""
             JSON response with server status
         """
         uptime_seconds = (datetime.now() - self.start_time).total_seconds()
-        connected_players = self.connection_manager.get_connected_players()
+        known = self.token_manager.validate_token(request.query_params.get("token", ""))
+        connected_players = self.connection_manager.get_connected_players() if known else []  # who is playing is theirs to know
 
         return JSONResponse({
             "status": "running",
@@ -1250,7 +1288,9 @@ def _run_server(server: PartyServer, stop_event: threading.Event) -> None:
         server.app,
         host=server.host,
         port=server.port,
-        log_level="info",
+        log_level="warning",
+        # uvicorn's access log goes to stdout, which is the MCP channel, and would print player tokens
+        access_log=False,
         loop="asyncio",
     )
     uvicorn_server = uvicorn.Server(config)
@@ -1261,8 +1301,10 @@ def _run_server(server: PartyServer, stop_event: threading.Event) -> None:
 
     async def shutdown_monitor() -> None:
         """Monitor stop_event and shutdown server when signaled."""
+        watcher = asyncio.create_task(server.watch_table())
         while not stop_event.is_set():
             await asyncio.sleep(0.1)
+        watcher.cancel()
         await server.connection_manager.close_all()
         uvicorn_server.should_exit = True
 

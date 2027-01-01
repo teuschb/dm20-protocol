@@ -203,8 +203,8 @@ class TestPermissionBoundary:
             assert resp.status_code == 200
             assert resp.json()["name"] == pid.capitalize()
 
-        # OBSERVER can also read (get_character is allowed for all roles)
+        # A sheet can hold private notes: nobody reads someone else's
         resp = client.get(
             f"/character/thorin?token={e2e_tokens['OBSERVER']}"
         )
-        assert resp.status_code == 200
+        assert resp.status_code == 403

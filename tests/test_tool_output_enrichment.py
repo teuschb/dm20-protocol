@@ -459,7 +459,8 @@ class TestNextTurnEnriched:
             m.storage = original_storage
 
     def test_skip_dead_participant(self, storage: DnDStorage) -> None:
-        """Dead participants (HP <= 0) should be skipped."""
+        """The dead (three failed Death Saving Throws) are skipped; 0 HP alone is not dead."""
+        storage.update_character("Bruenor", death_saves_failure=3)
         storage.update_game_state(
             in_combat=True,
             initiative_order=[
@@ -470,17 +471,14 @@ class TestNextTurnEnriched:
             current_turn="Thalion",
         )
 
-        # Bruenor has HP=0, should be skipped
         result = self._run(storage)
-        # Next turn should be Elara (NPC, not checked for HP) not Bruenor
-        # Actually Bruenor is a character with HP=0, so he should be skipped.
-        # Elara is an NPC, storage.get_character("Elara") returns None, so she's not skipped.
+        # Elara is an NPC with no sheet, so she is never skipped.
         assert "Elara" in result
         assert "Skipped dead/incapacitated: Bruenor" in result
 
     def test_all_dead_ends_combat(self, storage: DnDStorage) -> None:
         """If all remaining participants are dead characters, combat should end."""
-        # Create a scenario where only dead characters remain
+        storage.update_character("Bruenor", death_saves_failure=3)
         storage.update_game_state(
             in_combat=True,
             initiative_order=[

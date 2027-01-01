@@ -640,7 +640,7 @@ def resolve_save_spell(
         save_mod = save_ability_score.mod if save_ability_score else 0
 
         # Proficiency in the saving throw
-        if save_ability in target.saving_throw_proficiencies:
+        if target.proficient_save(save_ability):
             save_mod += target.proficiency_bonus
 
         # Effect modifiers on saves
