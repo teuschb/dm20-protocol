@@ -426,6 +426,10 @@ class Character(BaseModel):
         """
         return self.classes[0]
 
+    def proficient_save(self, ability: str) -> bool:
+        """Trained in this saving throw? Sheets hold 'STR' (from the rules data) or 'strength'."""
+        return any(s[:3].lower() == ability[:3].lower() for s in self.saving_throw_proficiencies)
+
     @property
     def total_level(self) -> int:
         """Total character level across all classes."""
@@ -535,6 +539,7 @@ class GameState(BaseModel):
     initiative_order: list[dict[str, Any]] = Field(default_factory=list)
     in_combat: bool = False
     current_turn: str | None = None
+    combat_round: int = 0
     notes: str = ""
     updated_at: datetime = Field(default_factory=datetime.now)
 

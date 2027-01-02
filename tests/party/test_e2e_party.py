@@ -51,7 +51,7 @@ class TestFullSessionFlow:
         assert data["status"] == "pending"
 
         # 2. Check action status
-        status_resp = client.get(f"/action/{action_id}/status")
+        status_resp = client.get(f"/action/{action_id}/status?token={e2e_server.token_manager.get_all_tokens()['thorin']}")
         assert status_resp.json()["status"] == "pending"
 
         # 3. Host pops the action (simulates /dm:party-next)
@@ -62,13 +62,13 @@ class TestFullSessionFlow:
         assert action["text"] == "I search the room"
 
         # 4. Action is now processing
-        status_resp = client.get(f"/action/{action_id}/status")
+        status_resp = client.get(f"/action/{action_id}/status?token={e2e_server.token_manager.get_all_tokens()['thorin']}")
         assert status_resp.json()["status"] == "processing"
 
         # 5. Host resolves the action
         e2e_server.action_queue.resolve(action_id, {"narrative": "You find a trap"})
 
-        status_resp = client.get(f"/action/{action_id}/status")
+        status_resp = client.get(f"/action/{action_id}/status?token={e2e_server.token_manager.get_all_tokens()['thorin']}")
         assert status_resp.json()["status"] == "resolved"
 
     def test_multiple_players_submit_sequentially(

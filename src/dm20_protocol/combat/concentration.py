@@ -361,7 +361,7 @@ class ConcentrationTracker:
 
         # Proficiency bonus for CON saves
         prof_bonus = 0
-        if "constitution" in [s.lower() for s in character.saving_throw_proficiencies]:
+        if character.proficient_save("constitution"):
             prof_bonus = character.proficiency_bonus
 
         # Active effect modifiers on constitution_save

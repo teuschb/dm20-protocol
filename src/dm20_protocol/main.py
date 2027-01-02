@@ -15,12 +15,13 @@ from dotenv import load_dotenv
 from fastmcp import FastMCP
 from pydantic import Field
 
-from .storage import DnDStorage
+from .storage import DnDStorage, _run_coroutine_sync
 from .models import (
     Character, NPC, Location, Quest, SessionNote, AdventureEvent, EventType,
     AbilityScore, CharacterClass, Race, Item, Spell
 )
 from .character_builder import CharacterBuilder, CharacterBuilderError
+from .starting_kit import KitError, finish_character
 from .level_up_engine import LevelUpEngine, LevelUpError
 from .rulebooks import RulebookManager
 from .rulebooks.sources.srd import SRDSource
@@ -98,8 +99,19 @@ def _init_global_rulebook_manager() -> RulebookManager | None:
     This runs at import time so it must handle errors gracefully.
     """
     import asyncio
+    choice = os.getenv("DM20_GLOBAL_RULEBOOK", "5etools").strip().lower()
+    if choice == "none":
+        return None
     try:
         manager = RulebookManager()  # No campaign_dir = no manifest persistence
+        if choice.startswith("srd"):
+            # e.g. "srd-2024": the open rules only, and only from a cache that is already there
+            version = choice.partition("-")[2] or "2024"
+            cache = data_path / "rulebook_cache"
+            if not (cache / f"srd_{version}").is_dir():
+                return None
+            _run_coroutine_sync(lambda: manager.load_source(SRDSource(version=version, cache_dir=cache)))
+            return manager
         from .rulebooks.sources.fivetools import FiveToolsSource
         cache_dir = data_path / "rulebook_cache"
         cache_dir.mkdir(parents=True, exist_ok=True)
@@ -141,6 +153,81 @@ def _get_rulebook_manager() -> RulebookManager | None:
 # ----------------------------------------------------------------------
 
 # Campaign management tools
+def _follow_storage_config() -> bool:
+    """Move to the project's data folder if it was set up after this server started.
+
+    DM20_STORAGE_CONFIG names a JSON file {"data_dir": "<path>"}, relative to the folder above the
+    one the file is in (a project's .claude/). Without this, a project set up during a session
+    needs a server restart before its first campaign. Returns True if storage moved.
+    """
+    global data_path, library_dir, global_rulebook_manager
+    config = os.getenv("DM20_STORAGE_CONFIG")
+    if not config or not Path(config).is_file():
+        return False
+    try:
+        wanted = json.loads(Path(config).read_text(encoding="utf-8")).get("data_dir")
+    except (OSError, ValueError, AttributeError):
+        return False
+    if not wanted:
+        return False
+    target = (Path(config).resolve().parent.parent / Path(wanted).expanduser()).resolve()
+    if target == data_path or not target.is_dir():
+        return False
+    from .party.server import get_server_instance
+    if get_server_instance() is not None:
+        return False  # never move the table out from under a running party
+    sync_manager.stop()
+    callbacks = list(storage._character_callbacks)
+    data_path = target
+    storage.__init__(data_dir=data_path)
+    storage._character_callbacks.extend(callbacks)
+    library_dir = data_path / "library"
+    library_manager.__init__(library_dir)
+    library_manager.ensure_directories()
+    library_manager.load_all_indexes()
+    global_rulebook_manager = _init_global_rulebook_manager()
+    logger.info(f"📂 Storage moved to {data_path}")
+    return True
+
+
+def _ensure_default_rulebooks() -> str:
+    """Give a 2024 campaign its rules without being asked: the SRD plus the default overlays.
+
+    DM20_DEFAULT_OVERLAYS lists overlay JSON files (os.pathsep between them) to copy into the
+    campaign's rulebooks/custom/ and load in that order. Does nothing if the campaign already
+    has rulebooks, or if the SRD isn't cached here. Returns a line for the tool result.
+    """
+    overlays = [Path(p) for p in os.getenv("DM20_DEFAULT_OVERLAYS", "").split(os.pathsep) if p]
+    if not overlays or storage.rules_version != "2024" or not storage.rulebooks_dir:
+        return ""
+    manager = storage.rulebook_manager
+    if manager and manager.sources:
+        return "Rulebooks loaded: " + ", ".join(manager.priority)
+    if not (storage.rulebook_cache_dir / "srd_2024").is_dir():
+        return ""
+    try:
+        campaign_dir = storage._split_backend._get_campaign_dir(storage._current_campaign.name)
+        manager = RulebookManager(campaign_dir)
+        custom = storage.rulebooks_dir / "custom"
+        custom.mkdir(parents=True, exist_ok=True)
+
+        async def load() -> None:
+            await manager.load_source(SRDSource(version="2024", cache_dir=storage.rulebook_cache_dir))
+            for overlay in overlays:
+                target = custom / overlay.name
+                if not target.exists() and overlay.is_file():
+                    target.write_bytes(overlay.read_bytes())
+                if target.exists():
+                    await manager.load_source(CustomSource(target))
+
+        _run_coroutine_sync(load)
+        storage._rulebook_manager = manager
+    except Exception as e:
+        logger.warning(f"Default rulebooks not loaded: {e}")
+        return f"⚠️ Default rulebooks not loaded ({e}); use load_rulebook."
+    return "Rulebooks loaded: " + ", ".join(manager.priority)
+
+
 @mcp.tool
 def create_campaign(
     name: Annotated[str, Field(description="Campaign name")],
@@ -178,6 +265,7 @@ def create_campaign(
                 "Run: pip install dm20-protocol[voice]"
             )
 
+    _follow_storage_config()
     campaign = storage.create_campaign(
         name=name,
         description=description,
@@ -190,8 +278,9 @@ def create_campaign(
     _sheets_dir = data_path / "campaigns" / campaign.name / "sheets"
     sync_manager.start(_sheets_dir)
 
+    rules = _ensure_default_rulebooks()
     mode_label = {"classic": "text-only", "narrated": "TTS + text", "immersive": "TTS + STT"}
-    return f"🌟 Created campaign: '{campaign.name}' (rules: {rules_version}, mode: {interaction_mode} — {mode_label[interaction_mode]}) and set as active 🌟"
+    return f"🌟 Created campaign: '{campaign.name}' (rules: {rules_version}, mode: {interaction_mode} — {mode_label[interaction_mode]}) and set as active 🌟" + (f"\n{rules}" if rules else "")
 
 @mcp.tool
 def get_campaign_info() -> str:
@@ -226,6 +315,7 @@ def get_campaign_info() -> str:
 @mcp.tool
 def list_campaigns() -> str:
     """List all available campaigns."""
+    _follow_storage_config()
     campaigns = storage.list_campaigns()
     if not campaigns:
         return f"❌ No campaigns found in {storage.data_dir}!"
@@ -244,12 +334,14 @@ def list_campaigns() -> str:
 def load_campaign(
     name: Annotated[str, Field(description="Campaign name to load")]
 ) -> str:
-    """Load a specific campaign."""
+    """Load a specific campaign, with its rulebooks."""
+    _follow_storage_config()
     campaign = storage.load_campaign(name)
     # Start sheet sync for loaded campaign
     _sheets_dir = data_path / "campaigns" / campaign.name / "sheets"
     sync_manager.start(_sheets_dir)
-    return f"📖 Loaded campaign: '{campaign.name}'. Campaign is now active!"
+    rules = _ensure_default_rulebooks()
+    return f"📖 Loaded campaign: '{campaign.name}'. Campaign is now active!" + (f"\n{rules}" if rules else "")
 
 @mcp.tool
 def delete_campaign(
@@ -292,8 +384,16 @@ def create_character(
     intelligence: Annotated[int, Field(description="Intelligence score (manual mode)", ge=1, le=30)] = 10,
     wisdom: Annotated[int, Field(description="Wisdom score (manual mode)", ge=1, le=30)] = 10,
     charisma: Annotated[int, Field(description="Charisma score (manual mode)", ge=1, le=30)] = 10,
+    background_bonuses: Annotated[str | None, Field(description='2024 rules: JSON dict of the background\'s increases, +2/+1 or +1/+1/+1: {"dexterity": 2, "constitution": 1}. Picked for you if omitted. Give the scores BEFORE these increases.')] = None,
+    skills: Annotated[str | None, Field(description='2024 rules: JSON list of the class skills chosen: ["Perception", "Deception"]. Picked for you if omitted.')] = None,
+    kit: Annotated[str | None, Field(description="2024 rules: which class starting equipment to take, 'A', 'B' or 'C' (the last is gold only). Default: the armed kit that suits the character.")] = None,
+    spells: Annotated[str | None, Field(description='2024 rules: JSON list of cantrips and prepared spells: ["Fire Bolt", "Shield"]')] = None,
 ) -> str:
     """Create a new player character.
+
+    Under the 2024 rules one call gives a playable character: background increases and origin
+    feat, class skills, gear worn and carried, gold, Armor Class, spells, and uses of limited
+    features. The result lists what was picked and what is STILL OPEN.
 
     When a rulebook is loaded, auto-populates the character with saving throws,
     proficiencies, starting equipment, features, HP, spell slots, and more from
@@ -363,6 +463,19 @@ def create_character(
         except CharacterBuilderError as e:
             return f"❌ Multiclass setup failed: {e}"
 
+    kit_notes: list[str] = []
+    if storage.rules_version == "2024":
+        try:
+            kit_notes = finish_character(
+                character, storage.rulebook_manager,
+                background_bonuses=json.loads(background_bonuses) if background_bonuses else None,
+                skills=json.loads(skills) if skills else None,
+                kit=kit,
+                spells=json.loads(spells) if spells else None,
+            )
+        except (KitError, ValueError, AttributeError) as e:
+            return f"❌ Character creation failed, nothing saved: {e}"
+
     storage.add_character(character)
 
     # Build a summary of what was populated
@@ -399,6 +512,7 @@ def create_character(
         f"✅ Created character '{character.name}' "
         f"({class_display} {character.race.name})\n\n"
         f"Auto-populated from rulebook:\n{summary}"
+        + ("\n\n2024 starting choices:\n" + "\n".join(f"  • {n}" for n in kit_notes) if kit_notes else "")
     )
 
 @mcp.tool
@@ -1928,7 +2042,7 @@ def _prefetch_state_update() -> None:
 # Combat Management Tools
 @mcp.tool
 def start_combat(
-    participants: Annotated[list[dict], Field(description="Combat participants with initiative order")]
+    participants: Annotated[list[dict], Field(description="Everyone in the fight: [{\"name\": \"Ana\", \"initiative\": 17}, ...]. Add \"hidden\": true for anyone the players don't know is there; their page then shows 'Someone unseen'.")]
 ) -> str:
     """Start a combat encounter."""
     # Sort by initiative (highest first)
@@ -1947,7 +2061,8 @@ def start_combat(
     storage.update_game_state(
         in_combat=True,
         initiative_order=initiative_order,
-        current_turn=initiative_order[0]["name"] if initiative_order else None
+        current_turn=initiative_order[0]["name"] if initiative_order else None,
+        combat_round=1,
     )
 
     order_text = "\n".join([
@@ -1990,7 +2105,8 @@ def end_combat() -> str:
     storage.update_game_state(
         in_combat=False,
         initiative_order=[],
-        current_turn=None
+        current_turn=None,
+        combat_round=0,
     )
     return "\n".join(summary_parts)
 
@@ -2048,15 +2164,23 @@ def next_turn() -> str:
         candidate = game_state.initiative_order[candidate_index]
         candidate_name = candidate["name"]
 
-        # Check if this participant is a character with HP <= 0
+        # A character at 0 HP still has a turn: it is when they make their Death Saving Throw.
+        # Only the dead (three failures) and the stable (three successes) are passed over.
         char = storage.get_character(candidate_name)
-        if char and char.hit_points_current <= 0:
+        dying = bool(char and char.hit_points_current <= 0)
+        if dying and (char.death_saves_failure >= 3 or char.death_saves_success >= 3):
             skipped.append(candidate_name)
             continue
 
-        # Found a valid (alive) participant
-        storage.update_game_state(current_turn=candidate_name)
-        result = f"**Next Turn:** {candidate_name}"
+        # Found a valid participant
+        new_round = current_index + offset >= num_participants
+        round_no = max(1, game_state.combat_round) + (1 if new_round else 0)
+        storage.update_game_state(current_turn=candidate_name, combat_round=round_no)
+        result = f"**Next Turn:** {candidate_name} (round {round_no})"
+        if dying:
+            result += (f"\n{candidate_name} is at 0 HP: this turn is a Death Saving Throw "
+                       f"(so far {char.death_saves_success} successes, {char.death_saves_failure} failures). "
+                       "Roll it, then add_death_save.")
         if skipped:
             result += f"\n(Skipped dead/incapacitated: {', '.join(skipped)})"
         if effect_messages:
@@ -2068,7 +2192,8 @@ def next_turn() -> str:
     storage.update_game_state(
         in_combat=False,
         initiative_order=[],
-        current_turn=None
+        current_turn=None,
+        combat_round=0,
     )
     _prefetch_state_update()
     return "All remaining participants are dead or incapacitated. **Combat ended automatically.**"
@@ -5490,8 +5615,7 @@ def party_push(
     DM initiates (time passing, a scene starting on its own, an owed decision a
     player hasn't been asked about yet). Offline players receive it on reconnect.
 
-    Do not attach private_messages to a message that also has a public narrative
-    (the server collapses them into one private frame) — send them separately.
+    A private message sent with a public narrative appears on that player's page right after it.
     Malformed private_messages JSON is rejected with an error, not silently dropped.
     """
     from .party.server import get_server_instance
