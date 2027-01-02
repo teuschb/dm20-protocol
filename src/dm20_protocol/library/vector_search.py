@@ -166,7 +166,8 @@ class VectorLibrarySearch:
         """Index a library source's TOC entries into the vector store.
 
         Creates text chunks from TOC entry titles and metadata,
-        then stores them in a per-source ChromaDB collection.
+        then stores them in a per-source ChromaDB collection. Indexing a
+        source again replaces its previous entries.
 
         Args:
             source_id: The library source identifier.
@@ -184,9 +185,6 @@ class VectorLibrarySearch:
             embedding_function=self._store._get_embedding_function(),
             metadata={"source_id": source_id, "filename": source_filename},
         )
-
-        if not toc_entries:
-            return 0
 
         documents: list[str] = []
         metadatas: list[dict[str, Any]] = []
@@ -215,9 +213,14 @@ class VectorLibrarySearch:
             metadatas.append(metadata)
             ids.append(doc_id)
 
-        # Batch add to collection
+        # IDs are positional, so a changed source reuses them: overwrite (add()
+        # would silently keep the old entries), then drop any left over.
+        stale = sorted(set(collection.get(include=[])["ids"]) - set(ids))
         if documents:
-            collection.add(documents=documents, metadatas=metadatas, ids=ids)
+            collection.upsert(documents=documents, metadatas=metadatas, ids=ids)
+        if stale:
+            collection.delete(ids=stale)
+        if documents:
             logger.info(
                 "Indexed %d entries for library source '%s'",
                 len(documents), source_id,

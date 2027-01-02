@@ -319,10 +319,56 @@ class TestVectorLibrarySearch:
         count = search.index_source("test-book", entries, "test-book.pdf")
 
         assert count == 2
-        mock_collection.add.assert_called_once()
-        add_call = mock_collection.add.call_args
-        assert len(add_call.kwargs["documents"]) == 2
-        assert "class: Fighter" in add_call.kwargs["documents"][0]
+        mock_collection.upsert.assert_called_once()
+        upsert_call = mock_collection.upsert.call_args
+        assert len(upsert_call.kwargs["documents"]) == 2
+        assert "class: Fighter" in upsert_call.kwargs["documents"][0]
+
+    def test_reindexing_replaces_old_entries(self, tmp_path):
+        """A changed source loses its old entries, including surplus ones."""
+        pytest.importorskip("chromadb")
+        from dm20_protocol.claudmaster.vector_store import VectorStoreManager
+        from dm20_protocol.library.models import TOCEntry
+        from dm20_protocol.library.vector_search import VectorLibrarySearch
+
+        class FakeEmbedding:
+            """Constant vectors: this checks what is stored, not ranking."""
+
+            def __call__(self, input):
+                return [[1.0, 0.0] for _ in input]
+
+            def embed_query(self, input):
+                return self(input)
+
+            @staticmethod
+            def name():
+                return "default"
+
+            def get_config(self):
+                return {}
+
+            def is_legacy(self):
+                return False
+
+            def default_space(self):
+                return "l2"
+
+            def supported_spaces(self):
+                return ["l2"]
+
+        store = VectorStoreManager(str(tmp_path / "db"), embedding_function=FakeEmbedding())
+        manager = MagicMock()
+        manager._index_cache = {"book": MagicMock(filename="book.pdf")}
+        manager.extracted_dir = tmp_path / "extracted"
+        search = VectorLibrarySearch(manager, store)
+
+        def index(*titles):
+            search.index_source("book", [TOCEntry(title=t, page=1) for t in titles], "book.pdf")
+            return {r.title for r in search.search("anything")}
+
+        assert index("Wizard", "Fighter", "Bard") == {"Wizard", "Fighter", "Bard"}
+        assert index("Dragon") == {"Dragon"}
+        assert index() == set()
 
     def test_index_source_empty_entries(self):
         """index_source() returns 0 for empty entry list."""
