@@ -6,6 +6,7 @@ Produces YAML frontmatter (structured data for sync) + Markdown body
 
 from __future__ import annotations
 
+import json
 import logging
 import tempfile
 from pathlib import Path
@@ -148,17 +149,16 @@ def _value_to_yaml_line(key: str, value: Any) -> str:
     if isinstance(value, (int, float)):
         return f"{key}: {value}"
     if isinstance(value, str):
-        # Quote strings that could be misinterpreted by YAML
-        if _needs_quoting(value):
-            return f'{key}: "{value}"'
-        return f"{key}: {value}"
+        return f"{key}:{_yaml_str(key, value)}"
     if isinstance(value, list):
         if not value:
             return f"{key}: []"
         # Short simple lists inline, complex ones multi-line
-        if all(isinstance(v, str) for v in value) and len(value) <= 8:
-            items = ", ".join(f'"{v}"' if _needs_quoting(v) else v for v in value)
-            return f"{key}: [{items}]"
+        if all(isinstance(v, str) and "\n" not in v for v in value) and len(value) <= 8:
+            items = ", ".join(_quoted(v) if _needs_quoting(v) else v for v in value)
+            line = f"{key}: [{items}]"
+            if _parses_to(line, key, value):
+                return line
         # Multi-line for complex items
         dumped = yaml.dump({key: value}, default_flow_style=False, allow_unicode=True, sort_keys=False)
         return dumped.rstrip()
@@ -175,6 +175,48 @@ def _value_to_yaml_line(key: str, value: Any) -> str:
 
     # Fallback
     return f"{key}: {value}"
+
+
+def _quoted(s: str) -> str:
+    """Double-quoted YAML scalar with every special character escaped.
+
+    A JSON string literal is a valid YAML double-quoted scalar, so json.dumps
+    does the escaping (quotes, backslashes, newlines, control characters).
+    """
+    return json.dumps(s, ensure_ascii=False)
+
+
+def _parses_to(line: str, key: str, value: Any) -> bool:
+    try:
+        return yaml.safe_load(line) == {key: value}
+    except yaml.YAMLError:
+        return False
+
+
+def _yaml_str(key: str, s: str) -> str:
+    """Render a string value so that parsing the sheet returns it unchanged.
+
+    Returns the text that follows ``key:``. Single-line strings stay plain
+    when safe; multi-line text uses a literal block so paragraphs stay
+    readable and editable; anything else gets an escaped double-quoted scalar.
+    Each candidate is checked by parsing it back, so the fallback is always
+    lossless.
+    """
+    candidates = []
+    if "\n" not in s and not _needs_quoting(s):
+        candidates.append(f" {s}")
+    body = s.rstrip("\n")
+    trailing = len(s) - len(body)
+    # Literal block for multi-line text. Keep-chomping (|+) is skipped: it
+    # would absorb the blank line the renderer puts between sections.
+    if "\n" in body and trailing <= 1:
+        chomp = "-" if trailing == 0 else ""
+        lines = "\n".join(f"  {ln}" if ln else "" for ln in body.split("\n"))
+        candidates.append(f" |{chomp}\n{lines}")
+    for text in candidates:
+        if _parses_to(f"{key}:{text}", key, s):
+            return text
+    return f" {_quoted(s)}"
 
 
 def _needs_quoting(s: str) -> bool:

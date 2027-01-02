@@ -168,6 +168,17 @@ class SheetSyncManager:
         if not self.is_active or self._storage is None:
             return None
 
+        # The campaign JSON may have changed under us (another server process,
+        # a git checkout). Compare the sheet with the newest data, never with a
+        # stale in-memory copy that the auto-apply step would then save.
+        refresh = getattr(self._storage, "refresh_from_disk", None)
+        if callable(refresh):
+            try:
+                refresh()
+            except Exception:
+                logger.exception("Could not refresh campaign from disk")
+                return None
+
         # Parse the file
         try:
             frontmatter = CharacterSheetParser.parse_file(md_path)
