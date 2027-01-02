@@ -36,6 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/action/{id}/status` needs a token, `/status` and `/` no longer list who is connected to strangers, and posts are checked for type and size
 
 ### Fixed
+- **Library search puts an exact title first**: with ChromaDB installed, searching "wizard" could list "Wizard Spells" above the Wizard class
 - **The skills list ignored Expertise** (and Thaumaturge or Magician)
 - **A visible foe shown as "Someone unseen"** when its name in the initiative order was a shorter form of its name on the map
 - **Reloading the SRD could outrank corrections**: base rulebooks now always load under the custom ones
