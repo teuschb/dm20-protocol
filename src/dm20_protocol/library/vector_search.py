@@ -30,6 +30,18 @@ LIBRARY_CHUNK_SIZE = 500
 LIBRARY_CHUNK_OVERLAP = 100
 LIBRARY_MIN_CHUNK_SIZE = 100
 
+# Embeddings alone can put "Wizard Spells" above "Wizard" for the query "wizard".
+# Similarity scores are in [0, 2], so this puts an exact title match first.
+EXACT_TITLE_BONUS = 2.0
+# Fetch at least this many per source, so an exact title can still be promoted
+# when the caller asks for only a few results.
+MIN_CANDIDATES = 50
+
+
+def _normalize_title(text: str) -> str:
+    """Lowercase and collapse punctuation/whitespace, for comparing titles."""
+    return " ".join(re.findall(r"\w+", text.lower()))
+
 
 def _collection_name_for_source(source_id: str) -> str:
     """Derive a ChromaDB collection name for a library source.
@@ -49,7 +61,7 @@ class VectorLibrarySearch:
 
     Drop-in replacement for LibrarySearch with the same search() API.
     Uses one ChromaDB collection per library source for isolated queries.
-    Results are ranked by cosine similarity distance.
+    Results are ranked by embedding distance, with exact title matches first.
 
     Args:
         library_manager: Reference to the LibraryManager for accessing indexes.
@@ -78,6 +90,7 @@ class VectorLibrarySearch:
             return []
 
         results: list[SearchResult] = []
+        normalized_query = _normalize_title(query)
 
         for source_id, index in self.library_manager._index_cache.items():
             col_name = _collection_name_for_source(source_id)
@@ -96,7 +109,7 @@ class VectorLibrarySearch:
                 continue
 
             # Query the collection
-            n = min(limit, collection.count())
+            n = min(max(limit, MIN_CANDIDATES), collection.count())
             try:
                 raw = collection.query(
                     query_texts=[query],
@@ -124,9 +137,13 @@ class VectorLibrarySearch:
                 # ChromaDB cosine distance is in [0, 2], where 0 = identical
                 score = max(0.0, 2.0 - distance)
 
+                title = metadata.get("title", doc_id)
+                if normalized_query and _normalize_title(title) == normalized_query:
+                    score += EXACT_TITLE_BONUS
+
                 results.append(
                     SearchResult(
-                        title=metadata.get("title", doc_id),
+                        title=title,
                         source_id=source_id,
                         source_name=index.filename,
                         page=metadata.get("page"),

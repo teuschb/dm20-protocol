@@ -270,6 +270,34 @@ class TestVectorLibrarySearch:
         assert results[0].source_id == "test-book"
         assert results[0].page == 10
 
+    def test_exact_title_match_ranks_first(self):
+        """An exact title wins over a closer embedding, even with limit=1."""
+        from dm20_protocol.library.vector_search import VectorLibrarySearch
+
+        rows = [("Wizard Spells", 0.47), ("The Wizard's Tower", 0.48), ("Wizard", 0.5)]
+
+        def query(query_texts, n_results):
+            top = rows[:n_results]
+            return {
+                "ids": [[f"book_{i}" for i in range(len(top))]],
+                "metadatas": [[{"title": title, "page": 1} for title, _ in top]],
+                "distances": [[distance for _, distance in top]],
+            }
+
+        manager = MagicMock()
+        manager._index_cache = {"book": MagicMock(filename="book.pdf")}
+        manager.extracted_dir = Path("/fake/extracted")
+        collection = MagicMock()
+        collection.count.return_value = len(rows)
+        collection.query.side_effect = query
+        store = MagicMock()
+        store._client.get_collection.return_value = collection
+
+        search = VectorLibrarySearch(manager, store)
+        assert [r.title for r in search.search(" WIZARD ", limit=1)] == ["Wizard"]
+        # No exact title: embedding order is kept
+        assert search.search("wizards")[0].title == "Wizard Spells"
+
     def test_index_source_creates_collection(self):
         """index_source() creates ChromaDB collection and adds documents."""
         from dm20_protocol.library.vector_search import VectorLibrarySearch

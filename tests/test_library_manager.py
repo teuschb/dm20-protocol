@@ -309,8 +309,11 @@ class TestLibraryManager:
             library_dir = Path(tmpdir) / "library"
             manager = LibraryManager(library_dir)
 
-            # Directories shouldn't exist yet
-            assert not library_dir.exists()
+            # Not created yet. library_dir itself may exist already: the ChromaDB
+            # backend, when installed, opens its store there on construction.
+            assert not manager.pdfs_dir.exists()
+            assert not manager.index_dir.exists()
+            assert not manager.extracted_dir.exists()
 
             manager.ensure_directories()
 
